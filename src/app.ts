@@ -6,6 +6,7 @@ import cors from "cors";
 import hpp from "hpp";
 import cookieParser from "cookie-parser";
 import errorHandler from "./middleware/error.middleware";
+import { isOriginAllowed } from "./utils/cors";
 
 // Import routes
 import homeRoutes from "./routes/home.routes";
@@ -28,21 +29,37 @@ import analyticsRoutes from "./routes/analytics.routes";
 import notificationRoutes from "./routes/notification.routes";
 import categoryRoutes from "./routes/category.routes";
 import brandRoutes from "./routes/brand.routes";
+import recommendationRoutes from "./routes/recommendation.routes";
+import ragRoutes from "./routes/rag.routes";
+import shareRoutes from "./routes/share.routes";
+import disputeRoutes from "./routes/dispute.routes";
+import aiAnalystRoutes from "./routes/aiAnalyst.routes";
 import { sanitizeRequest } from "./middleware/asyncHandler";
 import compression from "compression";
 import morgan from "morgan";
 import { apiLimiter } from "./middleware/rateLimiter.middleware";
 import { isRedisAvailable, isRedisConfigured } from "./config/redis";
+import { cleanupUploads } from "./middleware/upload.middleware";
 
 
 const app = express();
 
 // Security Middleware
-app.use(helmet());
+app.use(
+  helmet({
+    crossOriginOpenerPolicy: { policy: "same-origin" },
+    crossOriginResourcePolicy: { policy: "cross-origin" },
+  })
+);
 
 // CORS
-const corsOptions = {
-  origin: process.env.ALLOWED_ORIGINS?.split(","),
+const corsOptions: cors.CorsOptions = {
+  origin: (requestOrigin, callback) => {
+    if (isOriginAllowed(requestOrigin)) {
+      return callback(null, true);
+    }
+    return callback(new Error("CORS policy violation: Origin not allowed"), false);
+  },
   credentials: true,
   optionsSuccessStatus: 200,
 };
@@ -70,6 +87,7 @@ if (process.env.NODE_ENV !== 'test') {
 }
 
 app.use(hpp());
+app.use(cleanupUploads);
 
 
 // Health check — reports system status for load balancer probes
@@ -108,6 +126,12 @@ app.use("/api/v1/campaigns", campaignRoutes);
 app.use("/api/v1/seo", seoRoutes);
 app.use("/api/v1/coupons", couponRoutes);
 app.use("/api/v1/analytics", analyticsRoutes);
+app.use("/api/v1/recommendations", recommendationRoutes);
+app.use("/api/v1/rag", ragRoutes);
+app.use("/api/v1/share", shareRoutes);
+app.use("/api/v1/disputes", disputeRoutes);
+app.use("/api/v1/admin/ai-analyst", aiAnalystRoutes);
+app.use("/api/admin/ai-analyst", aiAnalystRoutes);
 
 
 // 404 handler

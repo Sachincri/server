@@ -1,4 +1,5 @@
 import { Response, NextFunction } from "express";
+import crypto from "crypto";
 import jwt from "jsonwebtoken";
 import { promisify } from "util";
 import User from "../models/User.model";
@@ -95,8 +96,14 @@ export const verifyBlandWebhook = asyncHandler(
     }
 
     const providedSecret = req.headers["x-bland-secret"];
-    if (providedSecret !== secret) {
+    try {
+      const provBuf = Buffer.from(String(providedSecret || ""), "utf8");
+      const secBuf = Buffer.from(String(secret), "utf8");
+      if (provBuf.length !== secBuf.length || !crypto.timingSafeEqual(provBuf, secBuf)) {
         throw ApiError.unauthorized("Invalid webhook signature from Bland AI");
+      }
+    } catch {
+      throw ApiError.unauthorized("Invalid webhook signature from Bland AI");
     }
 
     next();

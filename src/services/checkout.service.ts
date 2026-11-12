@@ -8,6 +8,7 @@ import { Cart } from "../models/Cart.model";
 import { Payment } from "../models/Payment.model";
 import ApiError from "../utils/apiError";
 import { OrderValidationResult } from "../types/orderTypes";
+import { processCommissionInternal } from "../controllers/share.controller";
 
 type PaymentProvider = "razorpay" | "stripe";
 
@@ -31,6 +32,7 @@ interface FinalizeCheckoutInput {
   validation: OrderValidationResult;
   shippingInfo: any;
   payment: PaymentRecordInput;
+  referralCode?: string;
 }
 
 interface FinalizeCheckoutResult {
@@ -215,6 +217,7 @@ const finalizeInSession = async (
       method: input.payment.method || input.payment.provider,
     },
     orderStatus: "Ordered",
+    referralCode: input.referralCode,
   }], { session: session || undefined });
 
   await applyCoins(input, order._id, session);
@@ -247,6 +250,15 @@ export const finalizePaidCheckout = async (input: FinalizeCheckoutInput): Promis
     if (inTransaction) {
       await session.commitTransaction();
     }
+
+    if (!result.idempotent && input.referralCode) {
+      try {
+        await processCommissionInternal(result.order._id, input.referralCode);
+      } catch (shareErr) {
+        console.error("Affiliate commission auto-processing error (online checkout):", shareErr);
+      }
+    }
+
     return result;
   } catch (error: any) {
     if (error?.code === 11000) {

@@ -18,6 +18,11 @@ import { createNotification, notifyAdmins } from "./notification.controller";
 import { shippingService } from "../services/shipping.service";
 // import { calculateOrderTotals } from "../utils/order.utils";
 import { AuthRequest } from "../types/index";
+import {
+  processCommissionInternal,
+  releaseCommissionForOrder,
+  cancelCommissionForOrder,
+} from "./share.controller";
 
 // Constants
 const ORDER_STATUS = {
@@ -293,23 +298,26 @@ export const createOrder = asyncHandler(
         throw ApiError.badRequest(paymentErrors.join(", "));
       }
 
-      // COD Validation against settings
-      const settings = await SettingsModel.findOne();
-      if (orderData.paymentMethod === 'COD') {
-        if (!settings || !settings.codEnabled) {
-          throw ApiError.badRequest("Cash on Delivery is currently disabled");
-        }
-        // Use the final amount after discounts/coins for the threshold check
-        const validation = req.orderValidation;
-        if (validation && validation.finalAmount < (settings.codMinimumAmount || 0)) {
-          throw ApiError.badRequest(`Cash on Delivery is only available for orders above ₹${settings.codMinimumAmount}`);
-        }
+      // Security Check: Direct order creation is strictly restricted to Cash on Delivery (COD).
+      // All online payments MUST be completed and verified through the payment gateway endpoint.
+      if (orderData.paymentMethod !== 'COD') {
+        throw ApiError.badRequest("Online payments must be processed and verified through the payment gateway endpoint.");
       }
 
-      // Use validation result from middleware
+      // COD Validation against settings
+      const settings = await SettingsModel.findOne();
+      if (!settings || !settings.codEnabled) {
+        throw ApiError.badRequest("Cash on Delivery is currently disabled");
+      }
+
+      // Use the final amount after discounts/coins for the threshold check
       const validation = req.orderValidation;
       if (!validation) {
         throw ApiError.internal("Order validation failed");
+      }
+
+      if (validation.finalAmount < (settings.codMinimumAmount || 0)) {
+        throw ApiError.badRequest(`Cash on Delivery is only available for orders above ₹${settings.codMinimumAmount}`);
       }
 
       // Calculating totals from validation result
@@ -351,10 +359,26 @@ export const createOrder = asyncHandler(
       await updateProductStock(serverOrderItems, querySession as any);
 
       // Create order with Session
+      const resolvedShippingInfo = {
+        ...orderData.shippingInfo,
+        firstName: orderData.shippingInfo.firstName || req.user?.name || "Customer",
+        lastName: orderData.shippingInfo.lastName || "",
+        email: orderData.shippingInfo.email || req.user?.email || "",
+      };
+
+      // Security: Force trusted server-generated COD payment info
+      const resolvedPaymentInfo = {
+        id: `COD_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`,
+        status: PAYMENT_STATUS.PENDING,
+        method: "COD",
+      };
+
+      const referralCode = orderData.referralCode || req.cookies?.share_code || (req.headers['x-referral-code'] as string);
+
       const [order] = await Order.create([{
-        shippingInfo: orderData.shippingInfo,
+        shippingInfo: resolvedShippingInfo,
         orderItems: serverOrderItems,
-        paymentInfo: orderData.paymentInfo,
+        paymentInfo: resolvedPaymentInfo,
         itemsPrice: itemsPrice,
         shippingPrice: shippingCharges,
         totalPrice: finalTotal,
@@ -363,9 +387,10 @@ export const createOrder = asyncHandler(
           code: usedCouponCode,
           discount: couponDiscount
         } : undefined,
-        paidAt: orderData.paymentInfo.status === PAYMENT_STATUS.SUCCEEDED ? Date.now() : undefined,
+        paidAt: undefined,
         user: userId,
         orderStatus: ORDER_STATUS.PLACED,
+        referralCode: referralCode || undefined,
       }], dbOptions);
 
       // Clear Cart with Session
@@ -386,6 +411,18 @@ export const createOrder = asyncHandler(
         await session.commitTransaction();
       }
       session.endSession();
+
+      // Auto-process affiliate commission & contest qualification
+      if (referralCode) {
+        try {
+          await processCommissionInternal(String(order._id), referralCode, {
+            ip: req.ip,
+            userAgent: req.headers['user-agent'] as string,
+          });
+        } catch (shareErr) {
+          console.error("Affiliate commission auto-processing error:", shareErr);
+        }
+      }
 
       // Background tasks (Post-payment)
       try {
@@ -715,6 +752,22 @@ export const updateOrderStatus = asyncHandler(
           description: `Earned from Order #${order._id}`,
           expiresAt: expiresAt
         });
+      }
+
+      // Release affiliate/share commission if pending
+      try {
+        await releaseCommissionForOrder(String(order._id));
+      } catch (commissionErr) {
+        console.error("Error releasing affiliate commission on delivery:", commissionErr);
+      }
+    }
+
+    // Revert affiliate/share commission and contest entries if cancelled
+    if (status === ORDER_STATUS.CANCELLED) {
+      try {
+        await cancelCommissionForOrder(String(order._id));
+      } catch (commissionErr) {
+        console.error("Error reverting affiliate commission on cancellation:", commissionErr);
       }
     }
 

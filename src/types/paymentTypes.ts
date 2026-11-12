@@ -31,6 +31,7 @@ export interface OrderOptions {
     status?: string;
     method?: string;
   };
+  referralCode?: string;
 }
 
 export interface RazorpayOrderOptions {

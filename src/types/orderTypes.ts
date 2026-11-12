@@ -5,6 +5,9 @@ export interface ShippingInfo {
   country: string;
   pinCode: number;
   phoneNo: string;
+  firstName: string;
+  lastName?: string;
+  email?: string;
 }
 
 export interface OrderItem {
@@ -48,4 +51,5 @@ export interface OrderData {
   paymentMethod?: string;
   redeemCoins?: number;
   couponCode?: string;
+  referralCode?: string;
 }

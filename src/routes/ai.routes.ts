@@ -1,5 +1,5 @@
 import express from "express";
-import { generateProductDetails, bufferUpload, chat, getProductSuggestions, initiateCall, getOrderStatusTool, processActionTool, getPoliciesTool, handleInboundCall } from "../controllers/ai.controller";
+import { generateProductDetails, bufferUpload, chat, getProductSuggestions, initiateCall, getOrderStatusTool, processActionTool, getPoliciesTool, handleInboundCall, analyzeDataForAdmin } from "../controllers/ai.controller";
 import { protect, restrictTo, optionalProtect, verifyBlandWebhook } from "../middleware/auth.middleware";
 import { aiLimiter } from "../middleware/rateLimiter.middleware";
 
@@ -15,6 +15,9 @@ router.post("/inbound-call", verifyBlandWebhook, handleInboundCall);
 router.post("/tools/order-status", verifyBlandWebhook, getOrderStatusTool);
 router.post("/tools/process-action", verifyBlandWebhook, processActionTool);
 router.post("/tools/policies", verifyBlandWebhook, getPoliciesTool);
+
+// Admin AI Analyst
+router.post("/analyst", aiLimiter, protect, restrictTo("admin"), analyzeDataForAdmin);
 
 // Admin/Seller routes
 router.post("/generate-details", protect, restrictTo("seller", "admin"), bufferUpload.single("image"), generateProductDetails);

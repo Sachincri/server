@@ -58,7 +58,7 @@ interface ProductData {
 }
 
 // Constants
-const RESULT_PER_PAGE = 12;
+const RESULT_PER_PAGE = 20;
 const MAX_IMAGES = 10;
 const MIN_RATING = 1;
 const MAX_RATING = 5;

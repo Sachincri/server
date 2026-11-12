@@ -24,7 +24,7 @@ export const registerValidator: ValidationChain[] = [
   body("password")
     .notEmpty()
     .withMessage("Password is required")
-    .isLength({ min: 8 })
+    .isLength({ min: 8, max: 12 })
     .withMessage("Password must be at least 8 characters")
     .matches(/^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[@$!%*?&])[A-Za-z\d@$!%*?&]/)
     .withMessage(
@@ -99,3 +99,14 @@ export const resetPasswordValidator: ValidationChain[] = [
       "Password must contain at least one uppercase, lowercase, number and special character"
     ),
 ];
+
+export const sendLoginOtpValidator: ValidationChain[] = [
+  body("email")
+    .trim()
+    .notEmpty()
+    .withMessage("Email is required")
+    .isEmail()
+    .withMessage("Please provide a valid email")
+    .normalizeEmail(),
+];
+

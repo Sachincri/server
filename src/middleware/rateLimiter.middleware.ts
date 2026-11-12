@@ -85,3 +85,15 @@ export const aiLimiter = createRateLimiter(
   20,
   'Too many AI requests from this IP, please try again later'
 );
+
+export const shareRateLimiter = createRateLimiter(
+  15 * 60 * 1000,
+  10,
+  'Too many share link requests, please try again later'
+);
+
+export const ragLimiter = createRateLimiter(
+  60 * 1000,
+  30,
+  'Too many support messages sent. Please wait a moment before sending another message.'
+);

@@ -62,6 +62,16 @@ export interface ISettings extends Document {
     defaultBoxBreadth: number;
     defaultBoxHeight: number;
     defaultBoxWeight: number;
+
+    // Share / Affiliate Settings
+    shareEnabled: boolean;
+    shareCommissionRate: number; // Percentage or fixed amount
+    shareCommissionType: 'percentage' | 'fixed';
+    shareFixedCommission: number;
+    shareMinPurchaseForLeaderboard: number; // Min order amount for leaderboard entry
+    shareLinkExpiryDays: number; // 0 = never expires
+    shareMaxLinksPerUser: number;
+    shareCommissionOnDelivery: boolean; // Hold commission until delivery
 }
 
 const settingsSchema = new Schema<ISettings>(
@@ -273,6 +283,46 @@ const settingsSchema = new Schema<ISettings>(
         defaultBoxWeight: {
             type: Number,
             default: 0.5, // 0.5 kg
+        },
+        // Share / Affiliate Settings
+        shareEnabled: {
+            type: Boolean,
+            default: true,
+        },
+        shareCommissionRate: {
+            type: Number,
+            default: 5, // 5%
+            min: 0,
+            max: 100,
+        },
+        shareCommissionType: {
+            type: String,
+            enum: ['percentage', 'fixed'],
+            default: 'percentage',
+        },
+        shareFixedCommission: {
+            type: Number,
+            default: 50, // ₹50 fixed commission
+            min: 0,
+        },
+        shareMinPurchaseForLeaderboard: {
+            type: Number,
+            default: 2000, // ₹2000 minimum order
+            min: 0,
+        },
+        shareLinkExpiryDays: {
+            type: Number,
+            default: 30, // 30 days
+            min: 0,
+        },
+        shareMaxLinksPerUser: {
+            type: Number,
+            default: 50,
+            min: 1,
+        },
+        shareCommissionOnDelivery: {
+            type: Boolean,
+            default: true, // Hold commission until order delivered
         },
     },
     {

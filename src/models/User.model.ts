@@ -45,6 +45,7 @@ const userSchema = new Schema<IUser>(
       type: String,
       required: [true, "Please provide a password"],
       minlength: [8, "Password must be at least 8 characters"],
+      maxlength: [12, "Password must be at most 12 characters"],
       select: false,
     },
     role: {

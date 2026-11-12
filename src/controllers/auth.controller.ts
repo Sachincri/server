@@ -5,6 +5,7 @@ import asyncHandler from "../middleware/asyncHandler";
 import { AuthRequest } from "../types";
 import { emitToAdmin, SocketEvents } from "../config/socket";
 import { notifyAdmins } from "./notification.controller";
+import ApiError from "../utils/apiError";
 
 /* ------------------------------- COOKIES ------------------------------- */
 
@@ -179,11 +180,36 @@ export const logout = asyncHandler(
 
 /* ================================= GET ME ================================= */
 
+// export const getMe = asyncHandler(
+//   async (req: AuthRequest, res: Response) => {
+//     res.status(200).json(
+//       ApiResponse.success(
+//         { user: req.user },
+//         "User data retrieved successfully"
+//       )
+//     );
+//   }
+// );
 export const getMe = asyncHandler(
   async (req: AuthRequest, res: Response) => {
+    const user = req.user;
+
+    if (!user) {
+      throw new ApiError(401, "Authentication required");
+    }
+
+    const safeUser = {
+      id: user._id,
+      name: user.name,
+      email: user.email,
+      // avatar: user.avatar,
+      role: user.role,
+      // isActive: user.isActive,
+    };
+
     res.status(200).json(
       ApiResponse.success(
-        { user: req.user },
+        { user: safeUser },
         "User data retrieved successfully"
       )
     );

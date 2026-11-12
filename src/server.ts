@@ -6,6 +6,9 @@ import app from './app';
 import connectDB from './config/db';
 import logger from './utils/logger';
 import { runCoinExpiryJob } from './cron/coinExpiry';
+import { runRecommendationCronJobs } from './cron/recommendation.cron';
+import { runRAGCronJobs } from './cron/rag-sync.cron';
+import { runKeepAliveJob } from './cron/keepAlive';
 import { initializeSocket } from './config/socket';
 import { ensureRedisConnected } from './config/redis';
 
@@ -26,6 +29,9 @@ ensureRedisConnected().catch((err) => {
 // Connect to database
 connectDB().then(() => {
   runCoinExpiryJob();
+  runRecommendationCronJobs();
+  runRAGCronJobs();
+  runKeepAliveJob();
 });
 
 // Create HTTP server

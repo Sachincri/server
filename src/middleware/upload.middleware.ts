@@ -1,10 +1,10 @@
 import multer, { FileFilterCallback } from "multer";
-import { Request } from "express";
+import { Request, Response, NextFunction } from "express";
 import path from "path";
 import fs from "fs";
 
 // Ensure upload directory exists
-const UPLOAD_DIR = path.join(__dirname, "../../public/uploads");
+const UPLOAD_DIR = path.join(__dirname, "../../tmp");
 if (!fs.existsSync(UPLOAD_DIR)) {
   fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 }
@@ -50,5 +50,39 @@ const upload = multer({
     parts: 120,
   },
 });
+
+// Middleware to clean up uploaded files on response completion
+export const cleanupUploads = (req: Request, res: Response, next: NextFunction) => {
+  res.on("finish", async () => {
+    try {
+      if (req.file) {
+        await fs.promises.unlink(req.file.path).catch(() => undefined);
+      }
+      if (req.files) {
+        if (Array.isArray(req.files)) {
+          await Promise.all(
+            req.files.map((file: any) =>
+              fs.promises.unlink(file.path).catch(() => undefined)
+            )
+          );
+        } else {
+          const fileFields = Object.values(req.files);
+          for (const files of fileFields) {
+            if (Array.isArray(files)) {
+              await Promise.all(
+                files.map((file: any) =>
+                  fs.promises.unlink(file.path).catch(() => undefined)
+                )
+              );
+            }
+          }
+        }
+      }
+    } catch (error) {
+      console.error("Error during request files cleanup:", error);
+    }
+  });
+  next();
+};
 
 export default upload;

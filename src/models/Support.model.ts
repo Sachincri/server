@@ -1,5 +1,14 @@
 import mongoose, { Document, Schema } from 'mongoose';
 
+export interface ISupportResponse {
+    _id?: mongoose.Types.ObjectId;
+    sender: mongoose.Types.ObjectId;
+    senderRole: 'user' | 'admin';
+    senderName: string;
+    message: string;
+    createdAt: Date;
+}
+
 export interface ISupportRequest extends Document {
     user: mongoose.Types.ObjectId;
     subject: string;
@@ -8,9 +17,36 @@ export interface ISupportRequest extends Document {
     status: 'Pending' | 'In Progress' | 'Resolved' | 'Closed';
     priority: 'Low' | 'Medium' | 'High' | 'Urgent';
     attachments?: string[];
+    adminNotes?: string;
+    responses: ISupportResponse[];
     createdAt: Date;
     updatedAt: Date;
 }
+
+const SupportResponseSchema: Schema = new Schema({
+    sender: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'User',
+        required: true,
+    },
+    senderRole: {
+        type: String,
+        enum: ['user', 'admin'],
+        required: true,
+    },
+    senderName: {
+        type: String,
+        required: true,
+    },
+    message: {
+        type: String,
+        required: true,
+    },
+    createdAt: {
+        type: Date,
+        default: Date.now,
+    },
+});
 
 const SupportRequestSchema: Schema = new Schema(
     {
@@ -44,6 +80,13 @@ const SupportRequestSchema: Schema = new Schema(
             default: 'Medium',
         },
         attachments: [String],
+        adminNotes: {
+            type: String,
+        },
+        responses: {
+            type: [SupportResponseSchema],
+            default: [],
+        },
     },
     {
         timestamps: true,

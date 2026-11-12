@@ -34,6 +34,6 @@ const whatsAppSessionSchema = new Schema<IWhatsAppSession>({
 
 // Create a TTL index so old sessions expire and free up DB space (e.g. 7 days inactive)
 // Note: You can customize the expiry or remove it if you want unlimited persistent history.
-whatsAppSessionSchema.index({ updatedAt: 1 }, { expireAfterSeconds: 604800 }); 
+whatsAppSessionSchema.index({ updatedAt: 1 }, { expireAfterSeconds: 604800 });
 
 export default mongoose.model<IWhatsAppSession>("WhatsAppSession", whatsAppSessionSchema);

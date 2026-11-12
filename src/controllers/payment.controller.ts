@@ -58,7 +58,14 @@ const validatePaymentSignature = (
     .update(body)
     .digest("hex");
 
-  return expectedSignature === signature;
+  try {
+    const expectedBuf = Buffer.from(expectedSignature, "utf8");
+    const receivedBuf = Buffer.from(String(signature || "").trim(), "utf8");
+    if (expectedBuf.length !== receivedBuf.length) return false;
+    return crypto.timingSafeEqual(expectedBuf, receivedBuf);
+  } catch {
+    return false;
+  }
 };
 
 const generateReceiptId = (): string => {
@@ -168,6 +175,7 @@ export const paymentVerification = asyncError(
       userEmail: req.user?.email,
       validation,
       shippingInfo: orderOptions?.shippingInfo || {},
+      referralCode: orderOptions?.referralCode || req.cookies?.share_code || (req.headers['x-referral-code'] as string),
       payment: {
         provider: "razorpay",
         razorpay_order_id,

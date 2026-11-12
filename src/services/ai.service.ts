@@ -1,5 +1,6 @@
 import { GoogleGenerativeAI } from "@google/generative-ai";
 import ApiError from "../utils/apiError";
+import cloudinary from "../config/env";
 
 class AiService {
     private genAI: GoogleGenerativeAI;
@@ -546,18 +547,132 @@ IMPORTANT: The imagePrompt MUST visually represent the types of products this st
     }
 
     /**
+     * Generates a high-quality campaign banner using Cloudinary's official Text-to-Image API:
+     * POST https://api.cloudinary.com/v2/generate/{cloud_name}/text_to_image
+     * 
+     * Payload:
+     * - model: { mode: "auto", preference: "balanced" }
+     * - image_size: { aspect_ratio: "4:3", resolution: "1K" }
+     * - target: { target_type: "managed_asset" }
+     */
+    async generateCampaignImageViaCloudinary(prompt: string): Promise<string | null> {
+        const cloudName = process.env.CLOUDINARY_CLOUD_NAME || "duy38esfv";
+        const apiKey = process.env.CLOUDINARY_API_KEY;
+        const apiSecret = process.env.CLOUDINARY_API_SECRET;
+
+        if (!cloudName || !apiKey || !apiSecret) {
+            console.error("Cloudinary credentials missing: CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, or CLOUDINARY_API_SECRET not set.");
+            return null;
+        }
+
+        const cleanPrompt = prompt
+            .replace(/\s+/g, ' ')
+            .trim();
+
+        // ── 1. Cloudinary Official text_to_image API ──
+        try {
+            const authHeader = Buffer.from(`${apiKey.trim()}:${apiSecret.trim()}`).toString("base64");
+            const endpoint = `https://api.cloudinary.com/v2/generate/${cloudName.trim()}/text_to_image`;
+
+            const payload = {
+                model: {
+                    mode: "auto",
+                    preference: "balanced"
+                },
+                prompt: cleanPrompt,
+                image_size: {
+                    aspect_ratio: "4:3",
+                    resolution: "1K"
+                },
+                target: {
+                    target_type: "managed_asset"
+                }
+            };
+
+            const response = await fetch(endpoint, {
+                method: "POST",
+                headers: {
+                    "Authorization": `Basic ${authHeader}`,
+                    "Content-Type": "application/json",
+                    "Accept": "application/json"
+                },
+                body: JSON.stringify(payload)
+            });
+
+            if (response.ok) {
+                const json: any = await response.json();
+                const publicId = json?.data?.assets?.[0]?.storage?.public_id || json?.data?.assets?.[0]?.public_id;
+                const constructedUrl = publicId ? `https://res.cloudinary.com/${cloudName.trim()}/image/upload/${publicId}.png` : null;
+
+                const secureUrl =
+                    json?.data?.assets?.[0]?.storage?.secure_url ||
+                    json?.data?.assets?.[0]?.storage?.url ||
+                    constructedUrl ||
+                    json?.data?.assets?.[0]?.secure_url ||
+                    json?.data?.assets?.[0]?.url ||
+                    json?.secure_url ||
+                    json?.url;
+
+                if (secureUrl) {
+                    console.log("✅ Successfully generated image via Cloudinary text_to_image API:", secureUrl);
+                    return secureUrl;
+                }
+            } else {
+                const errorText = await response.text();
+                console.error(`Cloudinary Text-to-Image API returned [${response.status}]:`, errorText);
+            }
+        } catch (err: any) {
+            console.error("Cloudinary Text-to-Image API Call Error:", err.message);
+        }
+
+        // ── 2. Fallback: Upload Asset into Cloudinary Media Library ──
+        try {
+            console.warn("Direct Cloudinary text_to_image API call was unsuccessful; generating asset and uploading to Cloudinary.");
+            const aiImageUrl = `https://image.pollinations.ai/prompt/${encodeURIComponent(cleanPrompt)}?width=1024&height=768&model=flux&nologo=true`;
+
+            const uploaded = await cloudinary.uploader.upload(aiImageUrl, {
+                folder: "campaigns",
+                resource_type: "image",
+                transformation: [
+                    { quality: "auto", fetch_format: "auto" }
+                ]
+            });
+
+            if (uploaded?.secure_url) {
+                return uploaded.secure_url;
+            }
+            return aiImageUrl;
+        } catch (uploadErr: any) {
+            console.error("Cloudinary Fallback Upload Error:", uploadErr.message);
+            return null;
+        }
+    }
+
+    /**
+     * Alias for Cloudinary Text-to-Image API
+     */
+    async generateCampaignImageViaCloudinaryTextToImage(prompt: string): Promise<string | null> {
+        return this.generateCampaignImageViaCloudinary(prompt);
+    }
+
+    /**
      * Generates an image via a modular API approach.
-     * Pluggable to support Nvidia NIM (e.g., SDXL) or Neno / Banana / OpenAI via environment variables.
+     * Supports Cloudinary (default), Nvidia NIM, or test mode.
      */
     async generateCampaignImageViaNvidia(prompt: string) {
-        const IMAGE_PROVIDER = process.env.IMAGE_PROVIDER || "nvidia";
+        const IMAGE_PROVIDER = process.env.IMAGE_PROVIDER || "cloudinary";
+
+        // Route to Cloudinary if set or default
+        if (IMAGE_PROVIDER === "cloudinary") {
+            return this.generateCampaignImageViaCloudinary(prompt);
+        }
 
         try {
             if (IMAGE_PROVIDER === "nvidia") {
                 const nvidiaKey = process.env.NVIDIA_API_KEY;
                 if (!nvidiaKey) {
-                    console.warn("NVIDIA_API_KEY environment variable is missing.");
-                    return null;
+                    // Fallback to Cloudinary if NVIDIA key is not set
+                    return this.generateCampaignImageViaCloudinary(prompt);
                 }
 
                 // Read custom endpoint if neno/banana or other alternative is used. 
@@ -604,31 +719,45 @@ IMPORTANT: The imagePrompt MUST visually represent the types of products this st
                         });
                         if (retry.ok) {
                             const retryData: any = await retry.json();
-                            if (retryData.artifacts?.[0]?.base64) return `data:image/jpeg;base64,${retryData.artifacts[0].base64}`;
+                            const b64 = retryData.artifacts?.[0]?.base64;
+                            if (b64) {
+                                const dataUri = `data:image/jpeg;base64,${b64}`;
+                                // Upload to Cloudinary for permanent CDN URL
+                                const up = await cloudinary.uploader.upload(dataUri, { folder: "campaigns" }).catch(() => null);
+                                return up?.secure_url || dataUri;
+                            }
                         }
                     }
-                    return null;
+                    // Fallback to Cloudinary on error
+                    return this.generateCampaignImageViaCloudinary(prompt);
                 }
 
                 const data: any = await response.json();
 
+                let rawImage: string | null = null;
                 if (data && data.artifacts && data.artifacts.length > 0) {
-                    return `data:image/jpeg;base64,${data.artifacts[0].base64}`;
+                    rawImage = `data:image/jpeg;base64,${data.artifacts[0].base64}`;
                 } else if (data && data.b64_json) {
-                    return `data:image/jpeg;base64,${data.b64_json}`;
+                    rawImage = `data:image/jpeg;base64,${data.b64_json}`;
                 } else if (data && data.image) {
-                    return `data:image/jpeg;base64,${data.image}`;
+                    rawImage = `data:image/jpeg;base64,${data.image}`;
                 }
 
-                return null;
+                if (rawImage) {
+                    // Upload to Cloudinary so email clients receive a fast HTTPS CDN URL instead of raw base64
+                    const up = await cloudinary.uploader.upload(rawImage, { folder: "campaigns" }).catch(() => null);
+                    return up?.secure_url || rawImage;
+                }
+
+                return this.generateCampaignImageViaCloudinary(prompt);
             } else if (IMAGE_PROVIDER === "test") {
                 return "https://via.placeholder.com/800x400.png?text=Campaign+Creative";
             }
         } catch (error: any) {
             console.error("Image Generation Exception:", error.message);
-            return null;
+            return this.generateCampaignImageViaCloudinary(prompt);
         }
-        return null;
+        return this.generateCampaignImageViaCloudinary(prompt);
     }
 
     /**
@@ -690,6 +819,570 @@ Do not include any Markdown wrappers like \`\`\`json around the output. Just ret
                   </div>
                 `
             };
+        }
+    }
+
+    /**
+     * AI Data Analyst Agent — Uses Gemini Function Calling to answer
+     * admin analytics questions with structured chart/table data.
+     */
+    async analyzeData(question: string, history: any[] = []) {
+        if (!process.env.GEMINI_API_KEY) {
+            throw ApiError.internal("AI service is not configured on this server.");
+        }
+
+        const Order = require("../models/Order.model").default;
+        const Product = require("../models/Product.model").default;
+        const User = require("../models/User.model").default;
+        const SupportRequest = require("../models/Support.model").default;
+        const Settings = require("../models/Settings.model").default;
+
+        // Define analytics tools for Gemini
+        const tools = [
+            {
+                functionDeclarations: [
+                    {
+                        name: "get_revenue_stats",
+                        description: "Get revenue, profit, order count, and average order value for a specific time period. Use this when the user asks about sales, revenue, earnings, income, profit, or financial performance.",
+                        parameters: {
+                            type: "OBJECT",
+                            properties: {
+                                period: {
+                                    type: "STRING",
+                                    enum: ["today", "yesterday", "7days", "30days", "90days", "all"],
+                                    description: "Time period for the stats"
+                                }
+                            },
+                            required: ["period"]
+                        }
+                    },
+                    {
+                        name: "get_order_stats",
+                        description: "Get order status breakdown (Processing, Shipped, Delivered, Cancelled, Refunded) and recent orders. Use when the user asks about orders, deliveries, cancellations, or order status.",
+                        parameters: {
+                            type: "OBJECT",
+                            properties: {
+                                period: {
+                                    type: "STRING",
+                                    enum: ["today", "7days", "30days", "90days", "all"],
+                                    description: "Time period"
+                                }
+                            },
+                            required: ["period"]
+                        }
+                    },
+                    {
+                        name: "get_product_performance",
+                        description: "Get top selling products, low stock alerts, and product ratings. Use when the user asks about best sellers, worst sellers, stock levels, inventory, or product performance.",
+                        parameters: {
+                            type: "OBJECT",
+                            properties: {
+                                type: {
+                                    type: "STRING",
+                                    enum: ["top_sellers", "low_stock", "low_rated", "all"],
+                                    description: "Type of product data to fetch"
+                                },
+                                limit: {
+                                    type: "NUMBER",
+                                    description: "Number of products to return (default 10)"
+                                }
+                            },
+                            required: ["type"]
+                        }
+                    },
+                    {
+                        name: "get_customer_insights",
+                        description: "Get customer registration stats, new vs returning customers, top spenders (VIP customers). Use when the user asks about customers, users, signups, registrations, or customer behavior.",
+                        parameters: {
+                            type: "OBJECT",
+                            properties: {
+                                period: {
+                                    type: "STRING",
+                                    enum: ["7days", "30days", "90days", "all"],
+                                    description: "Time period"
+                                }
+                            },
+                            required: ["period"]
+                        }
+                    },
+                    {
+                        name: "get_regional_data",
+                        description: "Get sales data broken down by state/region. Use when the user asks about geographic performance, which states or cities are performing best, or regional sales data.",
+                        parameters: {
+                            type: "OBJECT",
+                            properties: {
+                                limit: {
+                                    type: "NUMBER",
+                                    description: "Number of regions to return (default 10)"
+                                }
+                            }
+                        }
+                    },
+                    {
+                        name: "get_support_stats",
+                        description: "Get support ticket statistics — open, pending, resolved tickets, and common issue categories. Use when the user asks about support requests, complaints, issues, or customer problems.",
+                        parameters: {
+                            type: "OBJECT",
+                            properties: {
+                                status: {
+                                    type: "STRING",
+                                    enum: ["Pending", "In Progress", "Resolved", "all"],
+                                    description: "Filter by ticket status"
+                                }
+                            }
+                        }
+                    },
+                    {
+                        name: "get_category_performance",
+                        description: "Get sales and revenue breakdown by product category. Use when the user asks about category performance, which categories sell best, or category-wise revenue.",
+                        parameters: {
+                            type: "OBJECT",
+                            properties: {
+                                period: {
+                                    type: "STRING",
+                                    enum: ["7days", "30days", "90days", "all"],
+                                    description: "Time period"
+                                }
+                            }
+                        }
+                    }
+                ]
+            }
+        ];
+
+        const systemInstruction = `You are "Aura Analytics", a brilliant AI Data Analyst for an e-commerce admin dashboard.
+
+ROLE:
+- You analyze store data and provide actionable business insights.
+- You have access to real-time database tools to fetch analytics data.
+- You speak with confidence and clarity, like a senior business analyst.
+
+RESPONSE FORMAT:
+You MUST respond with ONLY a valid JSON object (no markdown, no code blocks). The JSON must have these keys:
+{
+  "answer": "Your analytical insight in natural, conversational language. Be concise but insightful. Include specific numbers. Max 3-4 sentences.",
+  "chart": null or { "type": "bar|line|pie|area", "title": "Chart Title", "xKey": "label field name", "yKey": "value field name", "data": [{"label": "...", "value": number}, ...] },
+  "table": null or { "title": "Table Title", "headers": ["Col1", "Col2", ...], "rows": [["val1", "val2", ...], ...] }
+}
+
+RULES:
+1. ALWAYS call at least one tool before answering data questions. Never guess or make up numbers.
+2. Include a "chart" when data has trends or comparisons (revenue over time → line, category comparison → bar, status distribution → pie).
+3. Include a "table" when listing specific items (top products, recent orders, customers).
+4. For general greetings or non-data questions, set chart and table to null.
+5. Use Indian Rupee (₹) for all currency values.
+6. Keep the "answer" conversational and brief — the charts/tables will show the details.
+7. If multiple tools are needed, call them all to build a comprehensive answer.
+8. NEVER expose internal IDs, API keys, or sensitive system information.`;
+
+        try {
+            const chatModel = this.genAI.getGenerativeModel({
+                model: "gemini-2.5-flash",
+                systemInstruction,
+                tools: tools as any
+            });
+
+            // Format history
+            const validatedHistory = history.map((msg: any) => ({
+                role: msg.role === "user" ? "user" : "model",
+                parts: msg.parts || [{ text: msg.content || "" }]
+            }));
+            const firstUserIndex = validatedHistory.findIndex((msg: any) => msg.role === "user");
+            const finalHistory = firstUserIndex !== -1 ? validatedHistory.slice(firstUserIndex) : [];
+
+            const chat = chatModel.startChat({
+                history: finalHistory,
+                generationConfig: { maxOutputTokens: 4000 }
+            });
+
+            let result = await chat.sendMessage(question);
+
+            // Loop while Gemini requests function calls
+            let loopGuard = 0;
+            while (result.response.functionCalls()?.length && loopGuard < 5) {
+                loopGuard++;
+                const calls = result.response.functionCalls()!;
+                const functionResponses: any[] = [];
+
+                for (const call of calls) {
+                    let apiResponse: any = {};
+                    try {
+                        apiResponse = await this._executeAnalyticsTool(
+                            call.name, call.args as any,
+                            { Order, Product, User, SupportRequest, Settings }
+                        );
+                    } catch (e: any) {
+                        apiResponse = { error: e.message };
+                    }
+
+                    functionResponses.push({
+                        functionResponse: {
+                            name: call.name,
+                            response: apiResponse
+                        }
+                    });
+                }
+
+                result = await chat.sendMessage(functionResponses);
+            }
+
+            // Parse the structured JSON response
+            let text = result.response.text();
+            text = text.replace(/```json/g, "").replace(/```/g, "").trim();
+
+            try {
+                const parsed = JSON.parse(text);
+                return {
+                    answer: parsed.answer || text,
+                    chart: parsed.chart || null,
+                    table: parsed.table || null
+                };
+            } catch {
+                // If Gemini doesn't return valid JSON, wrap the text
+                return { answer: text, chart: null, table: null };
+            }
+        } catch (error: any) {
+            console.error("AI Analyst Error:", error);
+            throw new ApiError(500, `AI Analyst Error: ${error.message}`, undefined, true);
+        }
+    }
+
+    /**
+     * Executes an analytics tool function against MongoDB.
+     * Called internally by analyzeData() when Gemini requests a function call.
+     */
+    private async _executeAnalyticsTool(
+        toolName: string,
+        args: any,
+        models: { Order: any; Product: any; User: any; SupportRequest: any; Settings: any }
+    ): Promise<any> {
+        const { Order, Product, User, SupportRequest } = models;
+        const { subDays, startOfDay } = require("date-fns");
+        const now = new Date();
+
+        const getDateFilter = (period: string) => {
+            switch (period) {
+                case "today": return { $gte: startOfDay(now) };
+                case "yesterday": return { $gte: startOfDay(subDays(now, 1)), $lt: startOfDay(now) };
+                case "7days": return { $gte: subDays(now, 7) };
+                case "30days": return { $gte: subDays(now, 30) };
+                case "90days": return { $gte: subDays(now, 90) };
+                default: return {};
+            }
+        };
+
+        switch (toolName) {
+            case "get_revenue_stats": {
+                const dateFilter = getDateFilter(args.period);
+                const match: any = { orderStatus: { $nin: ["Cancelled", "Returned", "Refunded", "refunded"] } };
+                if (Object.keys(dateFilter).length) match.createdAt = dateFilter;
+
+                const [revenueAgg] = await Promise.all([
+                    Order.aggregate([
+                        { $match: match },
+                        {
+                            $group: {
+                                _id: null,
+                                totalRevenue: { $sum: "$totalPrice" },
+                                avgOrderValue: { $avg: "$totalPrice" },
+                                totalOrders: { $sum: 1 },
+                                totalShipping: { $sum: { $ifNull: ["$shippingPrice", 0] } }
+                            }
+                        }
+                    ]),
+                    Order.countDocuments(match)
+                ]);
+
+                // Daily breakdown for charts
+                const dailyRevenue = await Order.aggregate([
+                    { $match: match },
+                    {
+                        $group: {
+                            _id: { $dateToString: { format: "%Y-%m-%d", date: "$createdAt" } },
+                            revenue: { $sum: "$totalPrice" },
+                            orders: { $sum: 1 }
+                        }
+                    },
+                    { $sort: { _id: 1 } },
+                    { $limit: 30 }
+                ]);
+
+                const stats = revenueAgg[0] || { totalRevenue: 0, avgOrderValue: 0, totalOrders: 0, totalShipping: 0 };
+                return {
+                    period: args.period,
+                    totalRevenue: Math.round(stats.totalRevenue),
+                    avgOrderValue: Math.round(stats.avgOrderValue),
+                    totalOrders: stats.totalOrders,
+                    totalShipping: Math.round(stats.totalShipping),
+                    dailyBreakdown: dailyRevenue.map((d: any) => ({
+                        date: d._id,
+                        revenue: Math.round(d.revenue),
+                        orders: d.orders
+                    }))
+                };
+            }
+
+            case "get_order_stats": {
+                const dateFilter = getDateFilter(args.period);
+                const match: any = {};
+                if (Object.keys(dateFilter).length) match.createdAt = dateFilter;
+
+                const [statusBreakdown, recentOrders] = await Promise.all([
+                    Order.aggregate([
+                        { $match: match },
+                        { $group: { _id: "$orderStatus", count: { $sum: 1 } } },
+                        { $sort: { count: -1 } }
+                    ]),
+                    Order.find(match)
+                        .sort({ createdAt: -1 })
+                        .limit(5)
+                        .select("orderStatus totalPrice createdAt paymentInfo.method")
+                        .populate("user", "name")
+                ]);
+
+                return {
+                    period: args.period,
+                    statusBreakdown: statusBreakdown.map((s: any) => ({ status: s._id, count: s.count })),
+                    totalOrders: statusBreakdown.reduce((sum: number, s: any) => sum + s.count, 0),
+                    recentOrders: recentOrders.map((o: any) => ({
+                        id: o._id.toString().slice(-6),
+                        status: o.orderStatus,
+                        amount: Math.round(o.totalPrice),
+                        customer: o.user?.name || "Unknown",
+                        date: o.createdAt.toISOString().split("T")[0],
+                        paymentMethod: o.paymentInfo?.method || "N/A"
+                    }))
+                };
+            }
+
+            case "get_product_performance": {
+                const limit = args.limit || 10;
+
+                if (args.type === "low_stock" || args.type === "all") {
+                    const lowStock = await Product.find({ isActive: true, stock: { $lt: 10 } })
+                        .sort({ stock: 1 })
+                        .limit(limit)
+                        .select("name stock sellingPrice");
+
+                    if (args.type === "low_stock") {
+                        return {
+                            type: "low_stock",
+                            products: lowStock.map((p: any) => ({
+                                name: p.name,
+                                stock: p.stock,
+                                price: p.sellingPrice
+                            }))
+                        };
+                    }
+                }
+
+                if (args.type === "low_rated") {
+                    const lowRated = await Product.find({ isActive: true, "ratings.count": { $gt: 0 }, "ratings.average": { $lt: 3 } })
+                        .sort({ "ratings.average": 1 })
+                        .limit(limit)
+                        .select("name ratings sellingPrice");
+
+                    return {
+                        type: "low_rated",
+                        products: lowRated.map((p: any) => ({
+                            name: p.name,
+                            rating: p.ratings?.average || 0,
+                            reviews: p.ratings?.count || 0,
+                            price: p.sellingPrice
+                        }))
+                    };
+                }
+
+                // top_sellers or all
+                const topSellers = await Order.aggregate([
+                    { $match: { orderStatus: { $nin: ["Cancelled", "Returned", "Refunded", "refunded"] } } },
+                    { $unwind: "$orderItems" },
+                    {
+                        $group: {
+                            _id: "$orderItems.product",
+                            totalSold: { $sum: "$orderItems.quantity" },
+                            totalRevenue: { $sum: { $multiply: ["$orderItems.sellingPrice", "$orderItems.quantity"] } },
+                            productName: { $first: "$orderItems.name" }
+                        }
+                    },
+                    { $sort: { totalRevenue: -1 } },
+                    { $limit: limit }
+                ]);
+
+                const result: any = {
+                    type: args.type,
+                    topSellers: topSellers.map((p: any) => ({
+                        name: p.productName,
+                        unitsSold: p.totalSold,
+                        revenue: Math.round(p.totalRevenue)
+                    }))
+                };
+
+                if (args.type === "all") {
+                    const lowStock = await Product.find({ isActive: true, stock: { $lt: 10 } })
+                        .sort({ stock: 1 }).limit(5).select("name stock sellingPrice");
+                    result.lowStock = lowStock.map((p: any) => ({
+                        name: p.name, stock: p.stock, price: p.sellingPrice
+                    }));
+                    result.totalActiveProducts = await Product.countDocuments({ isActive: true });
+                }
+
+                return result;
+            }
+
+            case "get_customer_insights": {
+                const dateFilter = getDateFilter(args.period);
+                const userMatch: any = {};
+                if (Object.keys(dateFilter).length) userMatch.createdAt = dateFilter;
+
+                const [totalUsers, newUsers, topSpenders] = await Promise.all([
+                    User.countDocuments(),
+                    User.countDocuments(userMatch),
+                    Order.aggregate([
+                        { $match: { orderStatus: { $nin: ["Cancelled", "Returned", "Refunded", "refunded"] } } },
+                        {
+                            $group: {
+                                _id: "$user",
+                                totalSpent: { $sum: "$totalPrice" },
+                                orderCount: { $sum: 1 }
+                            }
+                        },
+                        { $sort: { totalSpent: -1 } },
+                        { $limit: 10 },
+                        {
+                            $lookup: {
+                                from: "users",
+                                localField: "_id",
+                                foreignField: "_id",
+                                as: "userInfo"
+                            }
+                        },
+                        { $unwind: "$userInfo" }
+                    ])
+                ]);
+
+                return {
+                    period: args.period,
+                    totalUsers,
+                    newUsersInPeriod: newUsers,
+                    topSpenders: topSpenders.map((s: any) => ({
+                        name: s.userInfo.name,
+                        email: s.userInfo.email,
+                        totalSpent: Math.round(s.totalSpent),
+                        orderCount: s.orderCount
+                    }))
+                };
+            }
+
+            case "get_regional_data": {
+                const limit = args.limit || 10;
+                const regionalData = await Order.aggregate([
+                    { $match: { orderStatus: { $nin: ["Cancelled", "Returned", "Refunded", "refunded"] } } },
+                    {
+                        $group: {
+                            _id: "$shippingInfo.state",
+                            revenue: { $sum: "$totalPrice" },
+                            orders: { $sum: 1 },
+                            avgOrderValue: { $avg: "$totalPrice" }
+                        }
+                    },
+                    { $sort: { revenue: -1 } },
+                    { $limit: limit }
+                ]);
+
+                return {
+                    regions: regionalData.map((r: any) => ({
+                        state: r._id || "Unknown",
+                        revenue: Math.round(r.revenue),
+                        orders: r.orders,
+                        avgOrderValue: Math.round(r.avgOrderValue)
+                    }))
+                };
+            }
+
+            case "get_support_stats": {
+                const match: any = {};
+                if (args.status && args.status !== "all") match.status = args.status;
+
+                const [statusBreakdown, categoryBreakdown, recentTickets] = await Promise.all([
+                    SupportRequest.aggregate([
+                        { $group: { _id: "$status", count: { $sum: 1 } } }
+                    ]),
+                    SupportRequest.aggregate([
+                        { $group: { _id: "$category", count: { $sum: 1 } } },
+                        { $sort: { count: -1 } }
+                    ]),
+                    SupportRequest.find(match)
+                        .sort({ createdAt: -1 })
+                        .limit(5)
+                        .populate("user", "name email")
+                ]);
+
+                return {
+                    statusBreakdown: statusBreakdown.map((s: any) => ({ status: s._id, count: s.count })),
+                    categoryBreakdown: categoryBreakdown.map((c: any) => ({ category: c._id, count: c.count })),
+                    totalTickets: statusBreakdown.reduce((sum: number, s: any) => sum + s.count, 0),
+                    recentTickets: recentTickets.map((t: any) => ({
+                        subject: t.subject,
+                        status: t.status,
+                        priority: t.priority,
+                        category: t.category,
+                        customer: t.user?.name || "Unknown"
+                    }))
+                };
+            }
+
+            case "get_category_performance": {
+                const dateFilter = getDateFilter(args.period || "30days");
+                const match: any = { orderStatus: { $nin: ["Cancelled", "Returned", "Refunded", "refunded"] } };
+                if (Object.keys(dateFilter).length) match.createdAt = dateFilter;
+
+                const categoryData = await Order.aggregate([
+                    { $match: match },
+                    { $unwind: "$orderItems" },
+                    {
+                        $lookup: {
+                            from: "products",
+                            localField: "orderItems.product",
+                            foreignField: "_id",
+                            as: "productInfo"
+                        }
+                    },
+                    { $unwind: { path: "$productInfo", preserveNullAndEmptyArrays: true } },
+                    {
+                        $lookup: {
+                            from: "categories",
+                            localField: "productInfo.category",
+                            foreignField: "_id",
+                            as: "categoryInfo"
+                        }
+                    },
+                    { $unwind: { path: "$categoryInfo", preserveNullAndEmptyArrays: true } },
+                    {
+                        $group: {
+                            _id: "$categoryInfo.name",
+                            revenue: { $sum: { $multiply: ["$orderItems.sellingPrice", "$orderItems.quantity"] } },
+                            unitsSold: { $sum: "$orderItems.quantity" },
+                            orderCount: { $sum: 1 }
+                        }
+                    },
+                    { $sort: { revenue: -1 } },
+                    { $limit: 15 }
+                ]);
+
+                return {
+                    period: args.period || "30days",
+                    categories: categoryData.map((c: any) => ({
+                        category: c._id || "Uncategorized",
+                        revenue: Math.round(c.revenue),
+                        unitsSold: c.unitsSold,
+                        orderCount: c.orderCount
+                    }))
+                };
+            }
+
+            default:
+                return { error: `Unknown tool: ${toolName}` };
         }
     }
 }

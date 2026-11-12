@@ -55,6 +55,10 @@ export interface IOrder extends Document {
         labelUrl?: string;
         estimatedDelivery?: Date;
     };
+    // Referral / Share tracking
+    referralCode?: string;
+    referredBy?: mongoose.Schema.Types.ObjectId;
+    referralCommissionPaid?: boolean;
 }
 
 const orderSchema = new Schema<IOrder>(
@@ -152,7 +156,20 @@ const orderSchema = new Schema<IOrder>(
             trackingUrl: String,
             labelUrl: String,
             estimatedDelivery: Date,
-        }
+        },
+        // Referral / Share tracking
+        referralCode: {
+            type: String,
+            index: true,
+        },
+        referredBy: {
+            type: mongoose.Schema.Types.ObjectId,
+            ref: "User",
+        },
+        referralCommissionPaid: {
+            type: Boolean,
+            default: false,
+        },
     },
     { timestamps: true }
 );

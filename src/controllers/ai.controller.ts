@@ -2,6 +2,7 @@ import { Request, Response } from "express";
 import asyncHandler from "../middleware/asyncHandler";
 import ApiResponse from "../utils/response";
 import { aiService } from "../services/ai.service";
+import { aiAnalystService } from "../services/aiAnalyst.service";
 import ApiError from "../utils/apiError";
 import multer from "multer";
 import Product from "../models/Product.model";
@@ -404,4 +405,37 @@ export const handleInboundCall = asyncHandler(async (_req: Request, res: Respons
         tools: tools,
         max_duration: 12
     });
+});
+
+/**
+ * AI Data Analyst Agent for Admin Dashboard.
+ * Accepts a natural language question and returns structured analytics with optional chart/table data.
+ */
+export const analyzeDataForAdmin = asyncHandler(async (req: AuthRequest, res: Response) => {
+    const { question, history, conversationHistory } = req.body;
+
+    if (!question) {
+        throw ApiError.badRequest("Question is required.");
+    }
+
+    const adminUserId = req.user?._id?.toString();
+    const result = await aiAnalystService.ask(
+        question,
+        conversationHistory || history || [],
+        adminUserId
+    );
+
+    const compatibleResult = {
+        ...result,
+        answer: result.detailedMarkdown || result.spokenResponse,
+        chart: result.chartConfig?.shouldRenderChart ? {
+            type: result.chartConfig.chartType,
+            title: result.chartConfig.title,
+            xKey: result.chartConfig.xAxisKey,
+            yKey: result.chartConfig.series?.[0]?.dataKey || "value",
+            data: result.chartConfig.data
+        } : null
+    };
+
+    res.status(200).json(ApiResponse.success(compatibleResult, "Analysis complete."));
 });

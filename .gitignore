@@ -38,3 +38,8 @@ Thumbs.db
 .npm
 
 page.txt
+
+# Temporary files and uploads
+tmp/
+public/uploads/*
+!public/uploads/.gitkeep

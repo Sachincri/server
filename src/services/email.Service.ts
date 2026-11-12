@@ -35,8 +35,8 @@ class EmailService {
 
   async sendEmail(options: EmailOptions): Promise<void> {
     const settings = await Settings.findOne();
-    const apiKey = settings?.brevoApiKey || process.env.BREVO_API_KEY;
-    const service: string = settings?.emailService || "brevo";
+    const apiKey = (process.env.BREVO_API_KEY || settings?.brevoApiKey)?.trim();
+    const service: string = process.env.EMAIL_SERVICE || settings?.emailService || "brevo";
 
     const fromName = process.env.FROM_NAME || "E-Commerce";
     const fromEmail = process.env.FROM_EMAIL || "noreply@ecommerce.com";

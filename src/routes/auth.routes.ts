@@ -6,6 +6,7 @@ import {
   otpValidator,
   forgotPasswordValidator,
   resetPasswordValidator,
+  sendLoginOtpValidator,
 } from "../validators/authValidator";
 import { protect } from "../middleware/auth.middleware";
 import { validate } from "../middleware/validate.middleware";
@@ -29,8 +30,8 @@ router.post("/login", authLimiter, loginValidator, validate, authController.logi
 router.post(
   "/send-login-otp",
   otpLimiter,
-  // loginValidator,
-  // validate,
+  sendLoginOtpValidator,
+  validate,
   authController.sendLoginOTP
 );
 router.post("/login-otp", authLimiter, otpValidator, validate, authController.loginWithOTP);

@@ -6,6 +6,7 @@ import logger from '../utils/logger';
 import User from '../models/User.model';
 import { createRedisDuplicate } from './redis';
 import { TokenPayload } from '../types';
+import { isOriginAllowed } from '../utils/cors';
 
 let io: SocketIOServer | null = null;
 
@@ -69,11 +70,14 @@ const configureRedisAdapter = async (socketIO: SocketIOServer): Promise<void> =>
 };
 
 export const initializeSocket = (httpServer: HTTPServer): SocketIOServer => {
-    const allowedOrigins = process.env.ALLOWED_ORIGINS?.split(',').map((origin) => origin.trim()) || ['http://localhost:3000'];
-
     io = new SocketIOServer(httpServer, {
         cors: {
-            origin: allowedOrigins,
+            origin: (origin, callback) => {
+                if (isOriginAllowed(origin)) {
+                    return callback(null, true);
+                }
+                return callback(new Error(`CORS blocked for origin: ${origin}`), false);
+            },
             credentials: true,
             methods: ['GET', 'POST'],
         },

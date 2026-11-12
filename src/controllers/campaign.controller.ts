@@ -60,7 +60,7 @@ async function buildStoreContext() {
 /**
  * Generate AI Campaign Content
  * 1. Generates structured text copy (appPush, whatsapp, email, imagePrompt) via Gemini
- * 2. Uses the imagePrompt to generate a campaign banner via Nvidia SDXL
+ * 2. Uses the imagePrompt to generate a campaign banner via Cloudinary AI
  * 3. Injects the generated image into the email HTML (replaces {{HERO_IMAGE_URL}})
  * 4. Returns a flat response for the frontend
  */
@@ -80,27 +80,17 @@ export const generateCampaignDetails = asyncHandler(async (_req: Request, _res: 
         const activeStoreName = storeName || cms?.storeName || "Our Store";
         const storeLogoUrl = cms?.headerLogo?.url || null;
 
-        // 1. Generate structured copy using Gemini (returns { appPush, whatsapp, email, imagePrompt })
-        // Now passing the user-provided 'context' for visual direction
-        const copy = await aiService.generateStandardCampaignCopy(topic, type, channels, activeStoreName, storeContext, context);
+        // 1 & 2. Run Gemini Copy generation & Cloudinary Text-to-Image IN PARALLEL
+        // This cuts response time from 14s+ down to ~6s, preventing client timeouts
+        const bannerPrompt = topic + (context ? `. Visual direction: ${context}` : "");
+        console.log("🎨 Triggering Cloudinary text_to_image with prompt:", bannerPrompt);
 
-        // 2. Generate campaign banner image using the AI-crafted imagePrompt
-        let imageUrl: string | null = null;
-        if (copy.imagePrompt) {
-            // Enrich the image prompt with store context AND user context for more relevant visuals
-            let enrichedImagePrompt = copy.imagePrompt;
+        const [copy, imageUrl] = await Promise.all([
+            aiService.generateStandardCampaignCopy(topic, type, channels, activeStoreName, storeContext, context),
+            aiService.generateCampaignImageViaCloudinary(bannerPrompt)
+        ]);
 
-            // If the user provided specific visual context, ensure it's explicitly part of the final prompt
-            if (context) {
-                enrichedImagePrompt = `${enrichedImagePrompt}. Visual context: ${context}`;
-            }
-
-            if (storeContext) {
-                enrichedImagePrompt = `${enrichedImagePrompt}. Store context: ${storeContext.summary}`;
-            }
-
-            imageUrl = await aiService.generateCampaignImageViaNvidia(enrichedImagePrompt);
-        }
+        console.log("🖼️ Cloudinary generated banner URL:", imageUrl);
 
         // 3. Inject the generated image URL and Store Link into the email HTML
         let emailHtml = copy.email?.htmlBody || "";

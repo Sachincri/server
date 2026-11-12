@@ -126,6 +126,7 @@ export const verifyStripePayment = asyncError(async (req: AuthRequest, res: Resp
         userEmail: req.user?.email,
         validation,
         shippingInfo: orderOptions?.shippingInfo || {},
+        referralCode: orderOptions?.referralCode || req.cookies?.share_code || (req.headers['x-referral-code'] as string),
         payment: {
             provider: "stripe",
             stripe_payment_intent_id: paymentIntent.id,
