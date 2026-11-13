@@ -266,7 +266,7 @@ export class AiAnalystService {
         chartConfig: parsed.chartConfig?.data?.length
           ? parsed.chartConfig
           : parsed.chart
-          ? {
+            ? {
               shouldRenderChart: true,
               chartType: parsed.chart.type || "bar",
               title: parsed.chart.title || "Analytics Chart",
@@ -280,7 +280,7 @@ export class AiAnalystService {
               ],
               data: parsed.chart.data || [],
             }
-          : {
+            : {
               shouldRenderChart: false,
               chartType: "bar",
               title: "",
