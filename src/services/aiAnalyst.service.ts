@@ -81,12 +81,6 @@ export class AiAnalystService {
 
     const systemInstruction = buildSystemPrompt(businessNotes);
 
-    const model = this.genAI.getGenerativeModel({
-      model: "gemini-2.5-flash",
-      systemInstruction,
-      tools: [{ functionDeclarations: analyticsToolDeclarations as any }],
-    });
-
     // Format conversation history for Gemini
     const formattedHistory: any[] = [];
     for (const msg of recentHistory) {
@@ -101,93 +95,148 @@ export class AiAnalystService {
     const firstUserIndex = formattedHistory.findIndex((m) => m.role === "user");
     const validHistory = firstUserIndex !== -1 ? formattedHistory.slice(firstUserIndex) : [];
 
-    const chat = model.startChat({
-      history: validHistory,
-      generationConfig: {
-        maxOutputTokens: 4096,
-        temperature: 0.2, // Lower temperature for analytical precision
-      },
-    });
+    // Candidate models in priority order for resilience against Google 503 capacity spikes
+    const candidateModels = [
+      process.env.GEMINI_ANALYST_MODEL || "gemini-2.5-flash",
+      "gemini-2.0-flash",
+      "gemini-1.5-flash",
+      "gemini-1.5-pro",
+    ];
 
-    let currentResponse = await chat.sendMessage(question);
+    let lastError: any = null;
 
-    // Autonomous Execution Loop (Max 4 iterations)
-    let iteration = 0;
-    const maxIterations = 4;
+    for (let mIdx = 0; mIdx < candidateModels.length; mIdx++) {
+      const modelName = candidateModels[mIdx];
+      try {
+        const model = this.genAI.getGenerativeModel({
+          model: modelName,
+          systemInstruction,
+          tools: [{ functionDeclarations: analyticsToolDeclarations as any }],
+        });
 
-    while (iteration < maxIterations) {
-      iteration++;
-      const functionCalls = currentResponse.response.functionCalls();
+        const chat = model.startChat({
+          history: validHistory,
+          generationConfig: {
+            maxOutputTokens: 4096,
+            temperature: 0.2, // Lower temperature for analytical precision
+          },
+        });
 
-      if (!functionCalls || functionCalls.length === 0) {
-        break;
-      }
+        let currentResponse = await chat.sendMessage(question);
 
-      // Execute requested tools in parallel with Self-Correction catch block
-      const toolResults = await Promise.all(
-        functionCalls.map(async (call) => {
+        // Autonomous Execution Loop (Max 4 iterations)
+        let iteration = 0;
+        const maxIterations = 4;
+
+        while (iteration < maxIterations) {
+          iteration++;
+          const functionCalls = currentResponse.response.functionCalls();
+
+          if (!functionCalls || functionCalls.length === 0) {
+            break;
+          }
+
+          // Execute requested tools in parallel with Self-Correction catch block
+          const toolResults = await Promise.all(
+            functionCalls.map(async (call) => {
+              try {
+                const output = await executeAnalyticsTool(call.name, call.args, { adminUserId });
+                return {
+                  functionResponse: {
+                    name: call.name,
+                    response: { success: true, result: output },
+                  },
+                };
+              } catch (err: any) {
+                return {
+                  functionResponse: {
+                    name: call.name,
+                    response: {
+                      success: false,
+                      error: err.message || "Execution error",
+                      hint: "Please inspect field names in the schema and try a corrected aggregation or alternative tool.",
+                    },
+                  },
+                };
+              }
+            })
+          );
+
+          currentResponse = await chat.sendMessage(toolResults);
+        }
+
+        // Extract & Parse Structured JSON Output
+        const rawText = currentResponse.response.text();
+        const parsedResult = this.parseAndValidateResponse(rawText);
+
+        // Persist question & answer to AgentConversation
+        if (adminUserId && sessionId) {
           try {
-            const output = await executeAnalyticsTool(call.name, call.args, { adminUserId });
-            return {
-              functionResponse: {
-                name: call.name,
-                response: { success: true, result: output },
-              },
+            const userMsg = {
+              role: "user" as const,
+              content: question,
+              timestamp: new Date(),
             };
-          } catch (err: any) {
-            return {
-              functionResponse: {
-                name: call.name,
-                response: {
-                  success: false,
-                  error: err.message || "Execution error",
-                  hint: "Please inspect field names in the schema and try a corrected aggregation or alternative tool.",
+            const assistantMsg = {
+              role: "assistant" as const,
+              content: parsedResult.spokenResponse + "\n\n" + parsedResult.detailedMarkdown,
+              timestamp: new Date(),
+            };
+
+            await AgentConversation.findOneAndUpdate(
+              { adminId: adminUserId, sessionId },
+              {
+                $push: {
+                  messages: {
+                    $each: [userMsg, assistantMsg],
+                    $slice: -40,
+                  },
                 },
               },
-            };
+              { upsert: true, new: true }
+            );
+          } catch (err) {
+            console.warn("Could not save AgentConversation message:", err);
           }
-        })
-      );
+        }
 
-      currentResponse = await chat.sendMessage(toolResults);
-    }
+        return parsedResult;
+      } catch (err: any) {
+        lastError = err;
+        const isTransient =
+          err.status === 503 ||
+          err.status === 429 ||
+          err.message?.includes("503") ||
+          err.message?.includes("high demand") ||
+          err.message?.includes("ResourceExhausted") ||
+          err.message?.includes("Service Unavailable");
 
-    // Extract & Parse Structured JSON Output
-    const rawText = currentResponse.response.text();
-    const parsedResult = this.parseAndValidateResponse(rawText);
+        if (isTransient && mIdx < candidateModels.length - 1) {
+          console.warn(`[AiAnalyst] Model '${modelName}' hit 503/429 high demand. Switching to fallback model '${candidateModels[mIdx + 1]}'...`);
+          await new Promise((resolve) => setTimeout(resolve, 800));
+          continue;
+        }
 
-    // Persist question & answer to AgentConversation
-    if (adminUserId && sessionId) {
-      try {
-        const userMsg = {
-          role: "user" as const,
-          content: question,
-          timestamp: new Date(),
-        };
-        const assistantMsg = {
-          role: "assistant" as const,
-          content: parsedResult.spokenResponse + "\n\n" + parsedResult.detailedMarkdown,
-          timestamp: new Date(),
-        };
-
-        await AgentConversation.findOneAndUpdate(
-          { adminId: adminUserId, sessionId },
-          {
-            $push: {
-              messages: {
-                $each: [userMsg, assistantMsg],
-                $slice: -40,
-              },
-            },
-          },
-          { upsert: true, new: true }
-        );
-      } catch (err) {
-        console.warn("Could not save AgentConversation message:", err);
+        break;
       }
     }
 
-    return parsedResult;
+    console.error("[AiAnalyst] All candidate models failed or returned non-transient error:", lastError?.message || lastError);
+
+    return {
+      spokenResponse: "Google AI is currently experiencing heavy traffic. Please try asking again in a few moments.",
+      detailedMarkdown: "### ⚠️ High Demand on AI Provider\n\nGoogle's Gemini servers are currently experiencing peak traffic (`503 Service Unavailable`). Please wait a few seconds and submit your query again.",
+      kpiCards: [],
+      chartConfig: {
+        shouldRenderChart: false,
+        chartType: "bar",
+        title: "",
+        xAxisKey: "",
+        series: [],
+        data: [],
+      },
+      actionableRecommendations: ["Retry in 15 seconds", "View raw analytics from Reports tab"],
+    };
   }
 
   /**
