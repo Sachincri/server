@@ -21,8 +21,13 @@ router.post("/sessions/:sessionId/feedback", submitFeedback);
 router.use(protect);
 router.use(restrictTo("admin"));
 
-router.post("/admin/ingest", ingestDocument);
-router.post("/admin/sync", syncKnowledgeBase);
+router.get("/stats", getStats);
 router.get("/admin/stats", getStats);
+
+router.post("/ingest", ingestDocument);
+router.post("/admin/ingest", ingestDocument);
+
+router.post("/sync", syncKnowledgeBase);
+router.post("/admin/sync", syncKnowledgeBase);
 
 export default router;
