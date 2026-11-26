@@ -7,6 +7,7 @@ export interface AuthRequest extends Request {
 
 export interface TokenPayload {
   id: string;
+  purpose?: 'access' | 'socket';
   iat?: number;
   exp?: number;
 }

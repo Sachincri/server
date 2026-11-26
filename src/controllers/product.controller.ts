@@ -17,6 +17,8 @@ import ApiResponse from "../utils/response";
 import { emitToAdmin, SocketEvents } from "../config/socket";
 import { AuthRequest } from "../types/index";
 import { cacheGet, cacheSet, cacheDel, cacheDelPattern, CACHE_KEYS, CACHE_TTL } from "../config/redis";
+import RAGService from "../services/rag.service";
+import logger from "../utils/logger";
 
 // Helper to parse multipart array fields (which might be JSON strings)
 const parseJSONField = (field: string | string[] | undefined): any[] => {
@@ -33,7 +35,8 @@ const parseJSONField = (field: string | string[] | undefined): any[] => {
 
 interface ProductData {
   name: string;
-  categoryId: string;
+  categoryId?: string;
+  syncToRag?: boolean | string;
   subCategoryId?: string;
   brandId?: string;
   maximumRetailPrice?: number;
@@ -47,6 +50,7 @@ interface ProductData {
   specifications?: string[] | string; // JSON strings
   stock: number;
   warranty?: string;
+  hsnCode?: string;
   description?: string;
   isActive: boolean;
   homeDisplaySection?: string;
@@ -189,13 +193,14 @@ export const createProduct = asyncHandler(
       specifications, // Array of JSON strings
       stock,
       warranty,
+      hsnCode,
       description,
       homeDisplaySection,
       seo,
     } = req.body as ProductData;
 
     // Basic required fields
-    if (!name || !categoryId || !sellingPrice || stock === undefined) {
+    if (!name || !sellingPrice || stock === undefined) {
       throw ApiError.badRequest("Please provide all required fields");
     }
 
@@ -205,12 +210,21 @@ export const createProduct = asyncHandler(
       throw ApiError.badRequest(validationErrors.join(", "));
     }
 
-    // Category & Brand
-    const category = await Category.findById(categoryId);
-    if (!category) throw ApiError.badRequest("Invalid category");
+    // Category & Brand (Optional)
+    let categoryDoc = null;
+    if (categoryId && categoryId !== "none" && categoryId !== "null" && categoryId.trim() !== "") {
+      if (!isValidObjectId(categoryId)) {
+        throw ApiError.badRequest("Invalid category ID");
+      }
+      categoryDoc = await Category.findById(categoryId);
+      if (!categoryDoc) throw ApiError.badRequest("Invalid category");
+    }
 
     let brandDoc = null;
-    if (brandId) {
+    if (brandId && brandId !== "none" && brandId !== "null" && brandId.trim() !== "") {
+      if (!isValidObjectId(brandId)) {
+        throw ApiError.badRequest("Invalid brand ID");
+      }
       brandDoc = await Brand.findById(brandId);
       if (!brandDoc) throw ApiError.badRequest("Invalid brand");
     }
@@ -219,9 +233,17 @@ export const createProduct = asyncHandler(
 
     // Handle Files (upload.any())
     const allFiles = (req.files as Express.Multer.File[]) || [];
-    const mainImageFiles = allFiles.filter((f) => f.fieldname === "images");
+    const mainImageFiles = allFiles.filter(
+      (f) => (f.fieldname === "images" || f.fieldname === "image") && !f.mimetype.startsWith("video/")
+    );
     const thumbnailFile = allFiles.find((f) => f.fieldname === "thumbnail");
-    const videoFiles = allFiles.filter((f) => f.fieldname === "videos");
+    const videoFiles = allFiles.filter(
+      (f) => f.fieldname === "videos" || f.fieldname === "video" || f.mimetype.startsWith("video/")
+    );
+
+    if (videoFiles.length > 1) {
+      throw ApiError.badRequest("Only 1 product video is allowed");
+    }
 
     if (mainImageFiles.length === 0) {
       throw ApiError.badRequest("Please add at least one product image");
@@ -235,7 +257,7 @@ export const createProduct = asyncHandler(
       if (thumbResult.length > 0) thumbnailLink = thumbResult[0];
     }
 
-    const videosLinks = videoFiles.length > 0 ? await uploadImages(videoFiles) : [];
+    const videosLinks = videoFiles.length > 0 ? await uploadImages([videoFiles[0]]) : [];
 
     const offersArr = toStringArray(offers);
     const highlightsArr = toStringArray(highlights);
@@ -269,7 +291,7 @@ export const createProduct = asyncHandler(
       sellingPrice,
       actualPrice,
       discount: discount ?? 0,
-      category: category._id,
+      category: categoryDoc?._id || undefined,
       brand: brandDoc?._id || undefined,
       stock,
       images: imagesLinks,
@@ -282,6 +304,7 @@ export const createProduct = asyncHandler(
       sizes: sizesArr,
       specifications: specificationsRaw,
       warranty: warranty?.trim() || "",
+      hsnCode: hsnCode?.trim() || "",
       slug,
       homeDisplaySection: homeDisplaySection?.trim() || "",
       isActive: req.body.isActive === 'false' ? false : true,
@@ -304,12 +327,215 @@ export const createProduct = asyncHandler(
     });
     emitToAdmin(SocketEvents.DASHBOARD_UPDATE, { type: "product_created" });
 
+    // Auto-sync to RAG database if requested
+    const shouldSyncToRag = req.body.syncToRag === 'true' || req.body.syncToRag === true;
+    if (shouldSyncToRag) {
+      try {
+        const ragService = new RAGService();
+        await ragService.syncSingleProduct(String(newProduct._id), req.user?._id?.toString());
+      } catch (ragErr: any) {
+        logger.error(`Failed to auto-sync product ${newProduct._id} to RAG: ${ragErr.message}`);
+      }
+    }
+
     res
       .status(201)
       .json(ApiResponse.created(null, "Product created successfully"));
 
     // Invalidate product caches after response
     await invalidateProductCaches([], true);
+  }
+);
+
+export const bulkUpdateProducts = asyncHandler(
+  async (req: AuthRequest, res: Response) => {
+    const { productIds, action, data } = req.body;
+
+    if (!Array.isArray(productIds) || productIds.length === 0) {
+      throw ApiError.badRequest("Please select at least one product");
+    }
+
+    if (!action) {
+      throw ApiError.badRequest("Action is required");
+    }
+
+    let modifiedCount = 0;
+
+    switch (action) {
+      case "status": {
+        if (typeof data?.isActive !== "boolean") {
+          throw ApiError.badRequest("isActive boolean value is required");
+        }
+        const result = await Product.updateMany(
+          { _id: { $in: productIds } },
+          { $set: { isActive: data.isActive } }
+        );
+        modifiedCount = result.modifiedCount;
+        break;
+      }
+
+      case "stock": {
+        const value = Number(data?.value);
+        if (isNaN(value)) throw ApiError.badRequest("Valid stock value is required");
+
+        if (data.type === "set") {
+          const result = await Product.updateMany(
+            { _id: { $in: productIds } },
+            { $set: { stock: Math.max(0, value) } }
+          );
+          modifiedCount = result.modifiedCount;
+        } else if (data.type === "add") {
+          const result = await Product.updateMany(
+            { _id: { $in: productIds } },
+            { $inc: { stock: value } }
+          );
+          await Product.updateMany(
+            { _id: { $in: productIds }, stock: { $lt: 0 } },
+            { $set: { stock: 0 } }
+          );
+          modifiedCount = result.modifiedCount;
+        }
+        break;
+      }
+
+      case "category": {
+        let catId = data?.categoryId;
+        if (catId === "none" || catId === "") catId = null;
+        const result = await Product.updateMany(
+          { _id: { $in: productIds } },
+          { $set: { category: catId } }
+        );
+        modifiedCount = result.modifiedCount;
+        break;
+      }
+
+      case "price": {
+        const percent = Number(data?.percent);
+        const fixed = Number(data?.fixed);
+
+        const products = await Product.find({ _id: { $in: productIds } });
+        for (const p of products) {
+          if (!isNaN(percent) && percent !== 0) {
+            const newPrice = Math.round(p.sellingPrice * (1 + percent / 100));
+            p.sellingPrice = Math.max(1, newPrice);
+          } else if (!isNaN(fixed) && fixed !== 0) {
+            p.sellingPrice = Math.max(1, p.sellingPrice + fixed);
+          }
+          if (p.maximumRetailPrice < p.sellingPrice) {
+            p.maximumRetailPrice = p.sellingPrice;
+          }
+          await p.save();
+          modifiedCount++;
+        }
+        break;
+      }
+
+      case "delete": {
+        const productsToDelete = await Product.find({ _id: { $in: productIds } });
+        for (const p of productsToDelete) {
+          if (p.images?.length) {
+            deleteImages(p.images).catch(() => {});
+          }
+        }
+        const result = await Product.deleteMany({ _id: { $in: productIds } });
+        modifiedCount = result.deletedCount;
+        break;
+      }
+
+      default:
+        throw ApiError.badRequest(`Unknown bulk action: ${action}`);
+    }
+
+    await invalidateProductCaches(productIds, true);
+    emitToAdmin(SocketEvents.DASHBOARD_UPDATE, { type: "products_bulk_updated" });
+
+    return res.status(200).json(
+      ApiResponse.success({
+        modifiedCount,
+        message: `${modifiedCount} product(s) updated successfully`,
+      })
+    );
+  }
+);
+
+export const bulkImportProducts = asyncHandler(
+  async (req: AuthRequest, res: Response) => {
+    const { products: rawProducts } = req.body;
+
+    if (!Array.isArray(rawProducts) || rawProducts.length === 0) {
+      throw ApiError.badRequest("No products provided for import");
+    }
+
+    if (rawProducts.length > 500) {
+      throw ApiError.badRequest("Maximum 500 products can be imported at once");
+    }
+
+    const categories = await Category.find().lean();
+    const brands = await Brand.find().lean();
+
+    const categoryMap = new Map<string, any>();
+    categories.forEach((c) => {
+      categoryMap.set(c.name.toLowerCase().trim(), c._id);
+    });
+
+    const brandMap = new Map<string, any>();
+    brands.forEach((b) => {
+      brandMap.set(b.name.toLowerCase().trim(), b._id);
+    });
+
+    const docsToInsert: any[] = [];
+    const sellerId = req.user?._id;
+
+    for (const item of rawProducts) {
+      if (!item.name || !item.sellingPrice) continue;
+
+      let categoryId = undefined;
+      if (item.categoryName) {
+        const found = categoryMap.get(item.categoryName.toLowerCase().trim());
+        if (found) categoryId = found;
+      }
+
+      let brandId = undefined;
+      if (item.brandName) {
+        const found = brandMap.get(item.brandName.toLowerCase().trim());
+        if (found) brandId = found;
+      }
+
+      const sellingPrice = Number(item.sellingPrice);
+      const mrp = Number(item.maximumRetailPrice) || sellingPrice;
+
+      docsToInsert.push({
+        name: item.name.trim(),
+        slug: toSlug(item.name.trim()) + "-" + Date.now().toString(36) + Math.random().toString(36).substring(2, 5),
+        description: item.description?.trim() || item.name.trim(),
+        sellingPrice,
+        maximumRetailPrice: mrp >= sellingPrice ? mrp : sellingPrice,
+        stock: Math.max(0, Number(item.stock) || 0),
+        discount: Number(item.discount) || 0,
+        category: categoryId || null,
+        brand: brandId || null,
+        seller: sellerId,
+        isActive: item.isActive !== false,
+        hsnCode: item.hsnCode || "",
+        warranty: item.warranty || "",
+        images: [{ public_id: "default_placeholder", url: "/placeholder.svg" }],
+      });
+    }
+
+    if (docsToInsert.length === 0) {
+      throw ApiError.badRequest("No valid products found in import data");
+    }
+
+    const inserted = await Product.insertMany(docsToInsert);
+    await invalidateProductCaches([], true);
+    emitToAdmin(SocketEvents.DASHBOARD_UPDATE, { type: "products_bulk_imported" });
+
+    return res.status(201).json(
+      ApiResponse.success({
+        count: inserted.length,
+        message: `Successfully imported ${inserted.length} product(s)`,
+      })
+    );
   }
 );
 
@@ -495,18 +721,28 @@ export const updateProduct = asyncHandler(
 
     const update: any = {};
 
-    // Validate & update category
-    if (productData.categoryId) {
-      const category = await Category.findById(productData.categoryId);
-      if (!category) throw ApiError.badRequest("Invalid category");
-      update.category = category._id;
+    // Validate & update category (Optional)
+    if (productData.categoryId !== undefined) {
+      if (!productData.categoryId || productData.categoryId === "none" || productData.categoryId === "null" || productData.categoryId.trim() === "") {
+        update.category = null;
+      } else {
+        if (!isValidObjectId(productData.categoryId)) throw ApiError.badRequest("Invalid category ID");
+        const category = await Category.findById(productData.categoryId);
+        if (!category) throw ApiError.badRequest("Invalid category");
+        update.category = category._id;
+      }
     }
 
-    // Validate & update brand
-    if (productData.brandId) {
-      const brand = await Brand.findById(productData.brandId);
-      if (!brand) throw ApiError.badRequest("Invalid brand");
-      update.brand = brand._id;
+    // Validate & update brand (Optional)
+    if (productData.brandId !== undefined) {
+      if (!productData.brandId || productData.brandId === "none" || productData.brandId === "null" || productData.brandId.trim() === "") {
+        update.brand = null;
+      } else {
+        if (!isValidObjectId(productData.brandId)) throw ApiError.badRequest("Invalid brand ID");
+        const brand = await Brand.findById(productData.brandId);
+        if (!brand) throw ApiError.badRequest("Invalid brand");
+        update.brand = brand._id;
+      }
     }
 
     // Update basic fields
@@ -522,6 +758,8 @@ export const updateProduct = asyncHandler(
     if (productData.stock !== undefined) update.stock = productData.stock;
     if (productData.warranty !== undefined)
       update.warranty = productData.warranty.trim();
+    if (productData.hsnCode !== undefined)
+      update.hsnCode = productData.hsnCode.trim();
     if (productData.homeDisplaySection !== undefined)
       update.homeDisplaySection = productData.homeDisplaySection.trim();
 
@@ -553,9 +791,13 @@ export const updateProduct = asyncHandler(
 
     // Handle Files
     const allFiles = (req.files as Express.Multer.File[]) || [];
-    const mainImageFiles = allFiles.filter((f) => f.fieldname === "images");
+    const mainImageFiles = allFiles.filter(
+      (f) => (f.fieldname === "images" || f.fieldname === "image") && !f.mimetype.startsWith("video/")
+    );
     const thumbnailFile = allFiles.find((f) => f.fieldname === "thumbnail");
-    const videoFiles = allFiles.filter((f) => f.fieldname === "videos");
+    const videoFiles = allFiles.filter(
+      (f) => f.fieldname === "videos" || f.fieldname === "video" || f.mimetype.startsWith("video/")
+    );
 
     // Update Main Images if new ones provided
     if (mainImageFiles.length > 0) {
@@ -626,7 +868,7 @@ export const updateProduct = asyncHandler(
       }
     }
 
-    // Process Videos
+    // Process Videos (Max 1 video allowed)
     let currentVideos = (product as any).videos || [];
     if (req.body.removedVideoUrls) {
       const removedVids = toStringArray(req.body.removedVideoUrls);
@@ -637,7 +879,12 @@ export const updateProduct = asyncHandler(
       }
     }
     if (videoFiles.length > 0) {
-      const newVideoLinks = await uploadImages(videoFiles);
+      if (currentVideos.length + videoFiles.length > 1) {
+        throw ApiError.badRequest(
+          "Only 1 product video is allowed. Please remove the existing video before uploading a new one."
+        );
+      }
+      const newVideoLinks = await uploadImages([videoFiles[0]]);
       update.videos = [...currentVideos, ...newVideoLinks];
     }
 
@@ -682,6 +929,17 @@ export const updateProduct = asyncHandler(
     });
     emitToAdmin(SocketEvents.DASHBOARD_UPDATE, { type: "product_updated" });
 
+    // Auto-sync to RAG database if requested
+    const shouldSyncToRag = req.body.syncToRag === 'true' || req.body.syncToRag === true;
+    if (shouldSyncToRag && updatedProduct) {
+      try {
+        const ragService = new RAGService();
+        await ragService.syncSingleProduct(String(updatedProduct._id), req.user?._id?.toString());
+      } catch (ragErr: any) {
+        logger.error(`Failed to auto-sync product ${updatedProduct._id} to RAG on update: ${ragErr.message}`);
+      }
+    }
+
     // Check for low stock
     if (updatedProduct && updatedProduct.stock <= LOW_STOCK_THRESHOLD) {
       emitToAdmin(SocketEvents.STOCK_LOW, {
@@ -720,6 +978,14 @@ export const deleteProduct = asyncHandler(
 
     await deleteImages(product.images);
     await Product.findByIdAndDelete(id);
+
+    // Clean up RAG knowledge base document
+    try {
+      const ragService = new RAGService();
+      await ragService.deleteProductKnowledge(id);
+    } catch (e: any) {
+      logger.error(`Error deleting RAG doc for product ${id}: ${e.message}`);
+    }
 
     // Emit socket event for real-time dashboard update
     emitToAdmin(SocketEvents.PRODUCT_DELETED, { productId: id });

@@ -30,6 +30,9 @@ export const registerValidator: ValidationChain[] = [
     .withMessage(
       "Password must contain at least one uppercase, lowercase, number and special character"
     ),
+  body("privacyNoticeAccepted").optional().isBoolean(),
+  body("marketingEmailConsent").optional().isBoolean(),
+  body("marketingWhatsappConsent").optional().isBoolean(),
 ];
 
 export const loginValidator: ValidationChain[] = [

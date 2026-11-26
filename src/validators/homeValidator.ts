@@ -17,9 +17,10 @@ const validateUrl = (url: string, fieldName: string, optional = false): string |
 
 export const validateSlug = (slug: string): string | null => {
   if (!slug || slug.trim() === "") return "Slug is required";
+  if (slug.trim() === "/") return null;
   const slugRegex = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
   if (!slugRegex.test(slug))
-    return 'Slug must be lowercase, alphanumeric with hyphens only (e.g., "home-page")';
+    return 'Slug must be "/" or lowercase, alphanumeric with hyphens only (e.g., "home-page")';
   return null;
 };
 
@@ -31,12 +32,15 @@ export const validateSEO = (seo?: ISEO): string[] => {
     if (e) errors.push(e);
   }
   if (seo.ogImage) {
-    // ogImage is ImageLink { public_id, url }
+    // ogImage can be ImageLink { public_id, url } or string URL
     const imageUrl = typeof seo.ogImage === "string" ? seo.ogImage : seo.ogImage.url;
-    const e = validateUrl(imageUrl, "OG Image");
-    if (e) errors.push(e);
+    if (imageUrl && imageUrl.trim() !== "") {
+      const e = validateUrl(imageUrl, "OG Image", true);
+      if (e) errors.push(e);
+    }
   }
-  if (seo.metaDescription && seo.metaDescription.length > 160) {
+  const desc = seo.description ?? seo.metaDescription;
+  if (desc && desc.length > 160) {
     errors.push(
       "Meta description should not exceed 160 characters for optimal SEO"
     );
@@ -45,6 +49,16 @@ export const validateSEO = (seo?: ISEO): string[] => {
     errors.push(
       "SEO title should not exceed 60 characters for optimal display"
     );
+  }
+  if (seo.ogTitle && seo.ogTitle.length > 100) {
+    errors.push("OG title should not exceed 100 characters");
+  }
+  if (seo.ogDescription && seo.ogDescription.length > 300) {
+    errors.push("OG description should not exceed 300 characters");
+  }
+  if (seo.canonicalUrl && seo.canonicalUrl.trim() !== "") {
+    const e = validateUrl(seo.canonicalUrl, "Canonical URL", true);
+    if (e) errors.push(e);
   }
   return errors;
 };
@@ -99,20 +113,34 @@ const validateBanner = (
     errors.push(`${sectionName}: Banner data is required`);
     return errors;
   }
-  if (!banner.image) errors.push(`${sectionName}: Banner image is required`);
-  else {
-    if (Array.isArray(banner.image)) {
-      banner.image.forEach((img, imgIdx) => {
-        const e = validateUrl(img, `${sectionName} image ${imgIdx + 1}`);
+
+  const rawImage = banner.image as any;
+  const rawVideo = banner.video as any;
+  const hasImage = !!rawImage && (typeof rawImage === "string" ? rawImage.trim() !== "" : !!rawImage.url);
+  const hasVideo = !!rawVideo && (typeof rawVideo === "string" ? rawVideo.trim() !== "" : !!rawVideo.url);
+
+  if (!hasImage && !hasVideo) {
+    errors.push(`${sectionName}: Banner image or video is required`);
+  } else {
+    if (hasImage && rawImage) {
+      if (Array.isArray(rawImage)) {
+        rawImage.forEach((img: any, imgIdx: number) => {
+          const e = validateUrl(typeof img === "string" ? img : img?.url, `${sectionName} image ${imgIdx + 1}`);
+          if (e) errors.push(e);
+        });
+      } else {
+        const imageUrl = typeof rawImage === "string" ? rawImage : rawImage.url;
+        const e = validateUrl(imageUrl, `${sectionName} image`);
         if (e) errors.push(e);
-      });
-    } else {
-      // If banner.image is an object (ImageLink), extract the URL string property
-      const imageUrl = typeof banner.image === "string" ? banner.image : banner.image.url;
-      const e = validateUrl(imageUrl, `${sectionName} image`);
+      }
+    }
+    if (hasVideo && rawVideo) {
+      const videoUrl = typeof rawVideo === "string" ? rawVideo : rawVideo.url;
+      const e = validateUrl(videoUrl, `${sectionName} video`);
       if (e) errors.push(e);
     }
   }
+
   if (banner.redirectLink) {
     const e = validateUrl(banner.redirectLink, `${sectionName} redirect link`, true);
     if (e) errors.push(e);
@@ -126,16 +154,18 @@ const validateProductItems = (
 ): string[] => {
   const errors: string[] = [];
   if (!Array.isArray(items)) {
+    if (!items) return errors;
     errors.push(`${sectionName}: Products items must be an array`);
     return errors;
   }
-  if (items.length === 0)
-    errors.push(`${sectionName}: Products section must have at least one item`);
+  // Allow empty items array so section can be created without products
   if (items.length > 50)
     errors.push(
       `${sectionName}: Products section should not exceed 50 items for performance`
     );
   items.forEach((it, idx) => {
+    // Skip empty draft item if completely empty
+    if (!it.image && !it.title) return;
     if (!it.image)
       errors.push(`${sectionName} - Product ${idx + 1}: Image is required`);
     else {

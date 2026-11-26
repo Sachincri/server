@@ -29,10 +29,15 @@ const ProductItemSchema = new Schema<IProductItem>(
 const BannerSchema = new Schema<IBanner>(
   {
     image: {
-      public_id: { type: String, required: true },
-      url: { type: String, required: true },
+      public_id: { type: String, default: '' },
+      url: { type: String, default: '' },
+    },
+    video: {
+      public_id: { type: String, default: '' },
+      url: { type: String, default: '' },
     },
     title: { type: String, default: '' },
+    ctaText: { type: String, default: 'Shop Now' },
     redirectLink: { type: String, default: '' }, // CamelCase
   }
 );
@@ -123,6 +128,7 @@ const HomePageCMSSchema = new Schema<IHomePageCMS>(
   {
     seo: {
       title: { type: String, required: true, default: 'Home' },
+      description: { type: String, default: '' },
       metaDescription: { type: String, default: '' },
       slug: {
         type: String,
@@ -136,6 +142,10 @@ const HomePageCMSSchema = new Schema<IHomePageCMS>(
         public_id: { type: String, default: '' },
         url: { type: String, default: '' }
       },
+      ogTitle: { type: String, default: '' },
+      ogDescription: { type: String, default: '' },
+      noIndex: { type: Boolean, default: false },
+      canonicalUrl: { type: String, default: '' },
     },
 
     carousel: {

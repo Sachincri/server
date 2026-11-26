@@ -19,12 +19,15 @@ export interface OrderItem {
   image: string;
   size?: string;
   color?: string;
+  hsnCode?: string;
 }
 
 export interface PaymentInfo {
   id: string;
   status: string;
   method: string;
+  advanceAmount?: number;
+  dueAmount?: number;
 }
 
 export interface OrderValidationResult {
@@ -37,7 +40,19 @@ export interface OrderValidationResult {
   redeemCoins: number;
   couponCode?: string;
   coupon?: any;
-
+  // GST Tax Accounting
+  taxableAmount: number;
+  gstAmount: number;
+  gstRate: number;
+  isIntraState: boolean;
+  cgstAmount: number;
+  sgstAmount: number;
+  igstAmount: number;
+  sellerState: string;
+  sellerGstin: string;
+  shippingGstAmount?: number;
+  taxPricingMode?: "inclusive" | "exclusive";
+  isGstRegistered?: boolean;
 }
 
 export interface OrderData {
@@ -48,6 +63,9 @@ export interface OrderData {
 
   shippingPrice: number;
   totalPrice: number;
+  isPartialCod?: boolean;
+  advancePayment?: number;
+  remainingBalance?: number;
   paymentMethod?: string;
   redeemCoins?: number;
   couponCode?: string;

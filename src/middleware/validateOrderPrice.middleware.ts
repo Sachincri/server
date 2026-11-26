@@ -6,7 +6,7 @@ import Settings from "../models/Settings.model";
 import User from "../models/User.model";
 import ApiError from "../utils/apiError";
 import asyncHandler from "./asyncHandler";
-import { calculateOrderTotals } from "../utils/order.utils";
+import { calculateOrderTotals, calculateTaxBreakdown } from "../utils/order.utils";
 // import { OrderValidationResult } from "../types/orderTypes";
 
 /**
@@ -121,6 +121,34 @@ export const validateOrderPrice = asyncHandler(
 
 
 
+        // Calculate GST Tax Breakdown (Supports both INCLUSIVE and EXCLUSIVE mode)
+        const gstRate = settings?.gstRate ?? 18;
+        const shippingGstRate = settings?.shippingGstRate ?? 0;
+        const taxPricingMode = settings?.taxPricingMode || "inclusive";
+        const isGstRegistered = settings?.isGstRegistered !== false;
+        const sellerState = settings?.companyState ?? "Delhi";
+        const sellerStateCode = settings?.companyStateCode ?? "07";
+        const buyerState = req.body?.shippingInfo?.state || "";
+        const buyerStateCode = req.body?.shippingInfo?.stateCode || "";
+
+        const taxBreakdown = calculateTaxBreakdown({
+            itemsPrice,
+            shippingCharges,
+            gstRate,
+            shippingGstRate,
+            taxPricingMode,
+            isGstRegistered,
+            sellerState,
+            sellerStateCode,
+            buyerState,
+            buyerStateCode,
+        });
+
+        // In exclusive mode, add GST on top to finalAmount
+        if (taxBreakdown.addedTaxToTotal > 0) {
+            finalAmount = Math.round((finalAmount + taxBreakdown.addedTaxToTotal) * 100) / 100;
+        }
+
         // Attach results to Request object
         req.orderValidation = {
             cart,
@@ -131,7 +159,20 @@ export const validateOrderPrice = asyncHandler(
             couponDiscount,
             redeemCoins: coinsToRedeem,
             couponCode: foundCoupon?.code,
-            coupon: foundCoupon
+            coupon: foundCoupon,
+            // GST Tax Accounting
+            taxableAmount: taxBreakdown.taxableAmount,
+            gstAmount: taxBreakdown.totalGstAmount,
+            gstRate: taxBreakdown.gstRate,
+            isIntraState: taxBreakdown.isIntraState,
+            cgstAmount: taxBreakdown.cgstAmount,
+            sgstAmount: taxBreakdown.sgstAmount,
+            igstAmount: taxBreakdown.igstAmount,
+            sellerState,
+            sellerGstin: settings?.gstin ?? "",
+            shippingGstAmount: taxBreakdown.shippingGstAmount,
+            taxPricingMode: taxBreakdown.taxPricingMode,
+            isGstRegistered: taxBreakdown.isGstRegistered,
         };
 
         next();

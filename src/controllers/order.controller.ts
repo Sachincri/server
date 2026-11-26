@@ -201,7 +201,7 @@ const updateProductStock = async (orderItems: OrderItem[], session?: ClientSessi
       let query = Product.findById(item.product);
       if (session) query = query.session(session);
       const product = await query;
-      
+
       if (!product) {
         throw ApiError.badRequest(`Product not found`);
       } else {
@@ -265,9 +265,9 @@ export const createOrder = asyncHandler(
 
     try {
       // Map Cart Items to Order Items
-      // Pre-fetch products to get actualPrice
+      // Pre-fetch products to get actualPrice and hsnCode
       const productIds = cart.items.map((item: any) => item.product);
-      const products = await Product.find({ _id: { $in: productIds } }).select("actualPrice weight").lean();
+      const products = await Product.find({ _id: { $in: productIds } }).select("actualPrice weight hsnCode").lean();
       const productMap = new Map(products.map((p: any) => [p._id.toString(), p]));
 
       // Map Cart Items to Order Items
@@ -283,6 +283,7 @@ export const createOrder = asyncHandler(
           quantity: item.quantity,
           size: item.variant?.size,
           color: item.variant?.color,
+          hsnCode: (product as any)?.hsnCode || "",
         };
       });
 
@@ -383,6 +384,19 @@ export const createOrder = asyncHandler(
         shippingPrice: shippingCharges,
         totalPrice: finalTotal,
         redeemCoins: coinsToRedeem,
+        // GST Tax Accounting (extracted from inclusive price)
+        taxableAmount: validation.taxableAmount || 0,
+        gstAmount: validation.gstAmount || 0,
+        gstRate: validation.gstRate || 0,
+        cgstAmount: validation.cgstAmount || 0,
+        sgstAmount: validation.sgstAmount || 0,
+        igstAmount: validation.igstAmount || 0,
+        isIntraState: validation.isIntraState ?? true,
+        sellerState: validation.sellerState || "",
+        sellerGstin: validation.sellerGstin || "",
+        shippingGstAmount: validation.shippingGstAmount || 0,
+        taxPricingMode: validation.taxPricingMode || "inclusive",
+        isGstRegistered: validation.isGstRegistered ?? true,
         coupon: usedCouponCode ? {
           code: usedCouponCode,
           discount: couponDiscount
@@ -489,7 +503,8 @@ export const getSingleOrder = asyncHandler(
     }
 
     const order = await Order.findById(id)
-      .populate("user", "name email")
+      .populate("user", "name email phone")
+      .populate("referredBy", "name email phone")
       .populate("orderItems.product", "name images")
       .lean();
 
@@ -548,14 +563,118 @@ export const getAllOrders = asyncHandler(
 
     const status = req.query.status as string;
     const search = req.query.search as string;
+    const payment = req.query.payment as string;
+    const paymentMethod = req.query.paymentMethod as string;
+    const startDate = req.query.startDate as string;
+    const endDate = req.query.endDate as string;
+    const minAmount = req.query.minAmount !== undefined && req.query.minAmount !== "" ? Number(req.query.minAmount) : undefined;
+    const maxAmount = req.query.maxAmount !== undefined && req.query.maxAmount !== "" ? Number(req.query.maxAmount) : undefined;
+    const sortBy = (req.query.sortBy as string) || "newest";
 
     const pipeline: any[] = [];
 
-    // Match stage
+    // Match stage (filters before lookup for maximum performance)
     const matchStage: any = {};
-    if (status && Object.values(ORDER_STATUS).includes(status as any)) {
-      matchStage.orderStatus = status;
+    const andConditions: any[] = [];
+
+    // 1. Order Status filter (case-insensitive enum matching)
+    if (status && status !== "all") {
+      const match = Object.values(ORDER_STATUS).find(
+        (s: any) => s.toLowerCase() === status.toLowerCase()
+      );
+      if (match) {
+        matchStage.orderStatus = match;
+      } else {
+        matchStage.orderStatus = new RegExp(`^${status}$`, "i");
+      }
     }
+
+    // 2. Payment Status filter
+    if (payment && payment !== "all") {
+      const p = payment.toLowerCase();
+      if (p === "paid") {
+        andConditions.push({
+          $or: [
+            { isPaid: true },
+            { "paymentInfo.status": { $in: ["paid", "captured", "success", "succeeded", "completed"] } }
+          ]
+        });
+      } else if (p === "pending") {
+        andConditions.push({
+          isPaid: { $ne: true },
+          "paymentInfo.status": { $nin: ["paid", "captured", "success", "succeeded", "completed", "failed", "refunded"] }
+        });
+      } else if (p === "failed") {
+        andConditions.push({
+          "paymentInfo.status": { $in: ["failed", "cancelled", "error"] }
+        });
+      } else if (p === "refunded") {
+        andConditions.push({
+          $or: [
+            { orderStatus: "Returned" },
+            { "paymentInfo.status": "refunded" }
+          ]
+        });
+      }
+    }
+
+    // 3. Payment Method filter
+    if (paymentMethod && paymentMethod !== "all") {
+      const pm = paymentMethod.toLowerCase();
+      if (pm === "cod") {
+        andConditions.push({
+          $or: [
+            { "paymentInfo.method": { $regex: /cod/i } },
+            { "paymentInfo.paymentMethod": { $regex: /cod/i } },
+            { isCOD: true }
+          ]
+        });
+      } else if (pm === "online") {
+        andConditions.push({
+          "paymentInfo.method": { $not: { $regex: /cod/i } },
+          "paymentInfo.paymentMethod": { $not: { $regex: /cod/i } },
+          isCOD: { $ne: true }
+        });
+      } else if (pm === "upi") {
+        andConditions.push({
+          $or: [
+            { "paymentInfo.method": { $regex: /upi/i } },
+            { "paymentInfo.paymentMethod": { $regex: /upi/i } }
+          ]
+        });
+      }
+    }
+
+    if (andConditions.length > 0) {
+      matchStage.$and = andConditions;
+    }
+
+    // 4. Date Range filter
+    if (startDate || endDate) {
+      matchStage.createdAt = {};
+      if (startDate) {
+        const start = new Date(startDate);
+        start.setHours(0, 0, 0, 0);
+        matchStage.createdAt.$gte = start;
+      }
+      if (endDate) {
+        const end = new Date(endDate);
+        end.setHours(23, 59, 59, 999);
+        matchStage.createdAt.$lte = end;
+      }
+    }
+
+    // 5. Amount Range filter
+    if (minAmount !== undefined || maxAmount !== undefined) {
+      matchStage.totalPrice = {};
+      if (minAmount !== undefined && !isNaN(minAmount)) {
+        matchStage.totalPrice.$gte = minAmount;
+      }
+      if (maxAmount !== undefined && !isNaN(maxAmount)) {
+        matchStage.totalPrice.$lte = maxAmount;
+      }
+    }
+
     if (Object.keys(matchStage).length > 0) {
       pipeline.push({ $match: matchStage });
     }
@@ -570,6 +689,17 @@ export const getAllOrders = asyncHandler(
       }
     });
     pipeline.push({ $unwind: { path: "$userInfo", preserveNullAndEmptyArrays: true } });
+
+    // Lookup Referrer
+    pipeline.push({
+      $lookup: {
+        from: "users",
+        localField: "referredBy",
+        foreignField: "_id",
+        as: "referrerInfo"
+      }
+    });
+    pipeline.push({ $unwind: { path: "$referrerInfo", preserveNullAndEmptyArrays: true } });
 
     // Lookup Products (for search)
     pipeline.push({
@@ -597,14 +727,25 @@ export const getAllOrders = asyncHandler(
             { "shippingInfo.city": searchRegex },
             { "shippingInfo.state": searchRegex },
             // Search by Product Name
-            { "productInfo.name": searchRegex }
+            { "productInfo.name": searchRegex },
+            // Search by Referral Code / Referrer Name
+            { "referralCode": searchRegex },
+            { "referrerInfo.name": searchRegex }
           ]
         }
       });
     }
 
     // Sort
-    pipeline.push({ $sort: { createdAt: -1 } });
+    let sortStage: any = { createdAt: -1 };
+    if (sortBy === "oldest") {
+      sortStage = { createdAt: 1 };
+    } else if (sortBy === "amount_high" || sortBy === "price_high") {
+      sortStage = { totalPrice: -1 };
+    } else if (sortBy === "amount_low" || sortBy === "price_low") {
+      sortStage = { totalPrice: 1 };
+    }
+    pipeline.push({ $sort: sortStage });
 
     // Facet for pagination and counts
     pipeline.push({
@@ -629,6 +770,7 @@ export const getAllOrders = asyncHandler(
     const formattedOrders = orders.map((order: any) => ({
       ...order,
       user: order.userInfo ? { _id: order.userInfo._id, name: order.userInfo.name, email: order.userInfo.email } : null,
+      referredBy: order.referrerInfo ? { _id: order.referrerInfo._id, name: order.referrerInfo.name, email: order.referrerInfo.email } : undefined,
       orderItems: order.orderItems.map((item: any) => {
         // find checks productInfo
         const product = order.productInfo.find((p: any) => p._id.toString() === item.product.toString());
@@ -664,10 +806,17 @@ export const getAllOrders = asyncHandler(
 export const updateOrderStatus = asyncHandler(
   async (req: Request, res: Response, _next: NextFunction) => {
     const { id } = req.params;
-    const { status } = req.body;
+    let { status } = req.body;
 
     if (!id || !isValidObjectId(id)) {
       throw ApiError.badRequest("Invalid order ID");
+    }
+
+    if (typeof status === "string") {
+      const match = Object.values(ORDER_STATUS).find(
+        (s: any) => s.toLowerCase() === status.toLowerCase()
+      );
+      if (match) status = match;
     }
 
     if (!status || !Object.values(ORDER_STATUS).includes(status)) {
@@ -726,7 +875,7 @@ export const updateOrderStatus = asyncHandler(
       } catch (err: any) {
         throw ApiError.internal(`Failed to create shipment: ${err.message}`);
       }
-      
+
       order.shippedAt = new Date();
     } else if (status === ORDER_STATUS.DELIVERED) {
       order.deliveredAt = new Date();
@@ -734,8 +883,11 @@ export const updateOrderStatus = asyncHandler(
 
     // Coin Earning
     if (status === ORDER_STATUS.DELIVERED && order.orderStatus !== ORDER_STATUS.DELIVERED) {
-      const earnRate = 0.1; // 10%
-      const earned = Math.floor(order.totalPrice * earnRate);
+      const settings = await SettingsModel.findOne().sort({ createdAt: -1 }).lean();
+      // Support 1 = 1% (e.g. 10 for 10%, 1 for 1%). If legacy decimal < 1 (like 0.1), treat as 10%
+      const rawRate = Number(settings?.coinEarnRate ?? 10);
+      const earnPercentage = rawRate <= 1 && rawRate > 0 && rawRate !== 1 ? rawRate * 100 : rawRate;
+      const earned = Math.floor((order.totalPrice * earnPercentage) / 100);
 
       if (earned > 0) {
         const expiresAt = new Date();
@@ -787,6 +939,13 @@ export const updateOrderStatus = asyncHandler(
 
     order.orderStatus = status;
     await order.save({ validateBeforeSave: false });
+
+    // Revert affiliate/share commission and contest entries when customer cancels order
+    try {
+      await cancelCommissionForOrder(String(order._id));
+    } catch (commissionErr) {
+      console.error("Error reverting affiliate commission on user cancellation:", commissionErr);
+    }
 
     // Emit socket event for real-time dashboard update
     emitToAdmin(SocketEvents.ORDER_UPDATED, {
@@ -868,6 +1027,13 @@ export const cancelOrder = asyncHandler(
     }
 
     await order.save({ validateBeforeSave: false });
+
+    // Revert affiliate/share commission and contest entries when customer cancels order
+    try {
+      await cancelCommissionForOrder(String(order._id));
+    } catch (commissionErr) {
+      console.error("Error reverting affiliate commission on user cancellation:", commissionErr);
+    }
 
     // Emit socket event for real-time dashboard update
     emitToAdmin(SocketEvents.ORDER_UPDATED, {
@@ -1012,7 +1178,7 @@ export const sendOrderEmail = asyncHandler(
     }
 
     const { aiService } = await import("../services/ai.service");
-    
+
     const aiEmailPayload = await aiService.generateOrderSupportEmail(order, user);
 
     await emailService.sendEmail({
@@ -1045,21 +1211,89 @@ export const getOrderTracking = asyncHandler(
 
     // Role check (users can only track their own)
     if (req.user?.role !== "admin" && order.user.toString() !== req.user?._id.toString()) {
-        throw ApiError.forbidden("Not authorized to view tracking for this order");
+      throw ApiError.forbidden("Not authorized to view tracking for this order");
     }
 
     if (!order.shipment || order.shipment.provider === "manual" || !order.shipment.awbNumber) {
-        // Return structured generic response instead of an Error if no real-time tracking
-        res.status(200).json(ApiResponse.success({ tracking: null }, "No automated tracking available for this order"));
-        return;
+      // Return structured generic response instead of an Error if no real-time tracking
+      res.status(200).json(ApiResponse.success({ tracking: null }, "No automated tracking available for this order"));
+      return;
     }
 
     const trackingData = await shippingService.getTracking(order as any);
-    
+
     if (!trackingData) {
-        throw ApiError.internal("Could not fetch tracking data from provider");
+      throw ApiError.internal("Could not fetch tracking data from provider");
     }
 
     res.status(200).json(ApiResponse.success({ tracking: trackingData }));
+  }
+);
+
+export const bulkUpdateOrders = asyncHandler(
+  async (req: Request, res: Response) => {
+    const { orderIds, status, action } = req.body;
+    if (!Array.isArray(orderIds) || orderIds.length === 0) {
+      throw ApiError.badRequest("Please select at least one order");
+    }
+
+    if (action === "delete") {
+      const result = await Order.deleteMany({ _id: { $in: orderIds } });
+      emitToAdmin(SocketEvents.DASHBOARD_UPDATE, { type: "orders_bulk_deleted" });
+      return res.status(200).json(
+        ApiResponse.success({
+          modifiedCount: result.deletedCount,
+          message: `${result.deletedCount} order(s) deleted successfully`,
+        })
+      );
+    }
+
+    const targetStatus = status || req.body?.data?.status;
+    if (!targetStatus) {
+      throw ApiError.badRequest("Order status is required");
+    }
+
+    let matchedStatus = targetStatus;
+    if (typeof targetStatus === "string") {
+      const match = Object.values(ORDER_STATUS).find(
+        (s: any) => s.toLowerCase() === targetStatus.toLowerCase()
+      );
+      if (match) matchedStatus = match;
+    }
+
+    const updateFields: Record<string, any> = { orderStatus: matchedStatus };
+    if (matchedStatus === ORDER_STATUS.DELIVERED) {
+      updateFields.deliveredAt = new Date();
+    } else if (matchedStatus === ORDER_STATUS.CANCELLED) {
+      updateFields.cancelledAt = new Date();
+    }
+
+    const result = await Order.updateMany(
+      { _id: { $in: orderIds } },
+      { $set: updateFields }
+    );
+
+    if (matchedStatus === ORDER_STATUS.DELIVERED || matchedStatus === ORDER_STATUS.CANCELLED) {
+      for (const oid of orderIds) {
+        try {
+          if (matchedStatus === ORDER_STATUS.DELIVERED) {
+            await releaseCommissionForOrder(String(oid));
+          } else {
+            await cancelCommissionForOrder(String(oid));
+          }
+        } catch (commissionErr) {
+          console.error(`Bulk affiliate sync error for order ${oid}:`, commissionErr);
+        }
+      }
+    }
+
+    emitToAdmin(SocketEvents.DASHBOARD_UPDATE, { type: "orders_bulk_updated" });
+
+    return res.status(200).json(
+      ApiResponse.success({
+        modifiedCount: result.modifiedCount,
+        message: `${result.modifiedCount} order(s) updated to ${matchedStatus}`,
+      })
+    );
   }
 );

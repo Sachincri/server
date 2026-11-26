@@ -34,6 +34,7 @@ import ragRoutes from "./routes/rag.routes";
 import shareRoutes from "./routes/share.routes";
 import disputeRoutes from "./routes/dispute.routes";
 import aiAnalystRoutes from "./routes/aiAnalyst.routes";
+import privacyRoutes from "./routes/privacy.routes";
 import { sanitizeRequest } from "./middleware/asyncHandler";
 import compression from "compression";
 import morgan from "morgan";
@@ -132,6 +133,7 @@ app.use("/api/v1/share", shareRoutes);
 app.use("/api/v1/disputes", disputeRoutes);
 app.use("/api/v1/admin/ai-analyst", aiAnalystRoutes);
 app.use("/api/admin/ai-analyst", aiAnalystRoutes);
+app.use("/api/v1/privacy", privacyRoutes);
 
 
 // 404 handler

@@ -16,6 +16,7 @@ import {
 } from "../validators/homeValidator";
 import { AuthRequest } from "../types/index";
 import { cacheGet, cacheSet, cacheDel, CACHE_KEYS, CACHE_TTL } from "../config/redis";
+import { optimizeOgImageUrl, normalizeSeoObject } from "../utils/seoHelper";
 
 /* ---------- Helper Functions ---------- */
 
@@ -43,9 +44,17 @@ async function validateHomePageData(
 
         const existing = await HomePageCMS.findOne(query).lean();
         if (existing) {
-            throw ApiError.badRequest(
-                `A page with slug "${homeData.seo.slug}" already exists`
-            );
+            // If setting live root "/" on an active page, migrate conflicting inactive page's slug cleanly
+            if (homeData.seo.slug === "/" && !existing.isActive) {
+                await HomePageCMS.updateOne(
+                    { _id: existing._id },
+                    { $set: { "seo.slug": `home-${existing._id.toString().slice(-6)}` } }
+                );
+            } else {
+                throw ApiError.badRequest(
+                    `A page with slug "${homeData.seo.slug}" already exists`
+                );
+            }
         }
     }
 }
@@ -56,10 +65,14 @@ async function validateHomePageData(
 async function ensureSingleActivePage(
     activePageId: mongoose.Types.ObjectId
 ): Promise<void> {
-    await HomePageCMS.updateMany(
-        { _id: { $ne: activePageId }, isActive: true },
-        { isActive: false }
-    );
+    const others = await HomePageCMS.find({ _id: { $ne: activePageId }, isActive: true }).select("_id seo.slug").lean();
+    for (const other of others) {
+        const updateFields: any = { isActive: false };
+        if (other.seo?.slug === "/") {
+            updateFields["seo.slug"] = `home-${other._id.toString().slice(-6)}`;
+        }
+        await HomePageCMS.updateOne({ _id: other._id }, { $set: updateFields });
+    }
 }
 
 /**
@@ -186,15 +199,23 @@ async function processRequestData(req: Request, oldDoc?: any): Promise<{ homeDat
     if (files && files.length > 0) {
 
         for (const file of files) {
+            const isOgImage = file.fieldname === "seo.ogImage" || file.fieldname === "ogImage";
+            const uploadOptions: any = isOgImage
+                ? {
+                    folder: "home-cms",
+                    format: "jpg",
+                    transformation: [
+                        { width: 1200, height: 630, crop: "fill", quality: "auto:eco" },
+                    ],
+                }
+                : { folder: "home-cms" };
 
-            const result = await uploadOnCloudinary(file.path, {
-                folder: "home-cms",
-            });
+            const result = await uploadOnCloudinary(file.path, uploadOptions);
 
             if (result && result.public_id && result.secure_url) {
                 const fileData = {
                     public_id: result.public_id,
-                    url: result.secure_url,
+                    url: isOgImage ? optimizeOgImageUrl(result.secure_url) : result.secure_url,
                 };
 
                 // Track replaced images for cleanup if oldDoc is provided
@@ -207,10 +228,39 @@ async function processRequestData(req: Request, oldDoc?: any): Promise<{ homeDat
                 }
 
 
-                setNestedProperty(homeData, file.fieldname, fileData);
+                setNestedProperty(homeData, isOgImage ? "seo.ogImage" : file.fieldname, fileData);
             } else {
                 console.error(`❌ Cloudinary upload failed for ${file.fieldname}`);
             }
+        }
+    }
+
+    // 4. Normalize SEO fields if present
+    if (homeData.seo) {
+        const desc = homeData.seo.description ?? homeData.seo.metaDescription ?? oldDoc?.seo?.description ?? oldDoc?.seo?.metaDescription ?? "";
+        homeData.seo.description = desc;
+        homeData.seo.metaDescription = desc;
+        homeData.seo.noIndex = Boolean(homeData.seo.noIndex);
+        homeData.seo.ogTitle = homeData.seo.ogTitle || "";
+        homeData.seo.ogDescription = homeData.seo.ogDescription || "";
+        homeData.seo.canonicalUrl = homeData.seo.canonicalUrl || "";
+
+        if (typeof homeData.seo.ogImage === "string") {
+            const trimmed = homeData.seo.ogImage.trim();
+            if (!trimmed) {
+                homeData.seo.ogImage = { public_id: "", url: "" };
+            } else if (trimmed !== "pending") {
+                homeData.seo.ogImage = {
+                    public_id: oldDoc?.seo?.ogImage?.public_id || "",
+                    url: optimizeOgImageUrl(trimmed),
+                };
+            } else if (oldDoc?.seo?.ogImage) {
+                homeData.seo.ogImage = oldDoc.seo.ogImage;
+            }
+        } else if (homeData.seo.ogImage?.url === "pending" && oldDoc?.seo?.ogImage) {
+            homeData.seo.ogImage = oldDoc.seo.ogImage;
+        } else if (homeData.seo.ogImage?.url) {
+            homeData.seo.ogImage.url = optimizeOgImageUrl(homeData.seo.ogImage.url);
         }
     }
 
@@ -383,9 +433,10 @@ export const updateHomePage = asyncHandler(
 export const getActiveHomePage = asyncHandler(
     async (_req: Request, res: Response) => {
         // ── Redis cache check (serves 10K users without touching DB) ──
-        const cached = await cacheGet(CACHE_KEYS.HOME_PAGE);
+        const cached: any = await cacheGet(CACHE_KEYS.HOME_PAGE);
         if (cached) {
-            res.set("Cache-Control", "public, max-age=120");
+            if (cached.seo) cached.seo = normalizeSeoObject(cached.seo);
+            res.set("Cache-Control", "public, max-age=60, stale-while-revalidate=30");
             res.set("X-Cache", "HIT");
             return res.status(200).json(ApiResponse.success(cached));
         }
@@ -454,10 +505,13 @@ export const getActiveHomePage = asyncHandler(
             });
         }
 
+        // Normalize SEO fields (ensures WhatsApp-optimized OG image & backward compatibility)
+        homePage.seo = normalizeSeoObject(homePage.seo);
+
         // ── Store in Redis cache ──
         await cacheSet(CACHE_KEYS.HOME_PAGE, homePage, CACHE_TTL.HOME_PAGE);
 
-        res.set("Cache-Control", "public, max-age=120");
+        res.set("Cache-Control", "public, max-age=60, stale-while-revalidate=30");
         res.set("X-Cache", "MISS");
         return res.status(200).json(ApiResponse.success(homePage));
     }
@@ -476,8 +530,9 @@ export const getHomePageById = asyncHandler(
             throw ApiError.badRequest("Invalid ID");
         }
 
-        const homePage = await HomePageCMS.findById(id).lean();
+        const homePage = await HomePageCMS.findById(id).lean() as any;
         if (!homePage) throw ApiError.notFound("Home page not found");
+        homePage.seo = normalizeSeoObject(homePage.seo);
 
         return res.status(200).json(ApiResponse.success(homePage));
     }
@@ -492,8 +547,9 @@ export const getHomePageBySlug = asyncHandler(
     async (req: Request, res: Response) => {
         const { slug } = req.params;
 
-        const homePage = await HomePageCMS.findOne({ "seo.slug": slug }).lean();
+        const homePage = await HomePageCMS.findOne({ "seo.slug": slug }).lean() as any;
         if (!homePage) throw ApiError.notFound("Home page not found");
+        homePage.seo = normalizeSeoObject(homePage.seo);
 
         return res.status(200).json(ApiResponse.success(homePage));
     }
@@ -631,34 +687,109 @@ export const updateSEO = asyncHandler(async (req: AuthRequest, res: Response) =>
     const homePage = await HomePageCMS.findById(id);
     if (!homePage) throw ApiError.notFound("Home page not found");
 
-    // Handle OG Image upload if present
-    const files = req.files as Express.Multer.File[];
-    if (files && files.length > 0) {
-        const file = files.find(f => f.fieldname === 'ogImage');
-        if (file) {
-            const result = await uploadOnCloudinary(file.path, { folder: "home-cms" });
-            if (result) {
-                // Delete old image if it exists
-                if (homePage.seo.ogImage) {
-                    if (typeof homePage.seo.ogImage === 'string') {
-                        // Legacy string url - can't easily get public_id unless we parse or it was stored differently.
-                        // Assuming new uploads will be objects. Old strings might be lost leftovers or we ignore deleting them.
-                    } else if (typeof homePage.seo.ogImage === 'object') {
-                        const ids = extractPublicIds(homePage.seo.ogImage);
-                        if (ids.length > 0) await deleteMultipleImages(ids);
-                    }
-                }
-                seoData.ogImage = {
-                    public_id: result.public_id,
-                    url: result.secure_url
-                };
+    const seoErrors = validateSEO(seoData);
+    if (seoErrors.length > 0) {
+        throw ApiError.validationError(seoErrors.map((m) => ({ message: m })));
+    }
+
+    // Check slug uniqueness (and allow "/" for active home page)
+    if (seoData.slug && seoData.slug !== homePage.seo?.slug) {
+        const existing = await HomePageCMS.findOne({
+            "seo.slug": seoData.slug,
+            _id: { $ne: homePage._id },
+        }).lean();
+
+        if (existing) {
+            if (seoData.slug === "/" && !existing.isActive) {
+                await HomePageCMS.updateOne(
+                    { _id: existing._id },
+                    { $set: { "seo.slug": `home-${existing._id.toString().slice(-6)}` } }
+                );
+            } else {
+                throw ApiError.badRequest(`A page with slug "${seoData.slug}" already exists`);
             }
         }
     }
 
-    // Merge SEO data
-    homePage.seo = { ...homePage.seo, ...seoData };
+    // Handle OG Image upload if present (supports both "ogImage" and "seo.ogImage")
+    const files = req.files as Express.Multer.File[];
+    let uploadedOgImage = false;
+    if (files && files.length > 0) {
+        const file = files.find(f => f.fieldname === 'ogImage' || f.fieldname === 'seo.ogImage');
+        if (file) {
+            const result = await uploadOnCloudinary(file.path, {
+                folder: "home-cms",
+                format: "jpg",
+                transformation: [
+                    { width: 1200, height: 630, crop: "fill", quality: "auto:eco" },
+                ],
+            });
+            if (result && result.secure_url) {
+                // Delete old image if it exists
+                if (homePage.seo?.ogImage && typeof homePage.seo.ogImage === 'object') {
+                    const ids = extractPublicIds(homePage.seo.ogImage);
+                    if (ids.length > 0) await deleteMultipleImages(ids);
+                }
+                seoData.ogImage = {
+                    public_id: result.public_id,
+                    url: optimizeOgImageUrl(result.secure_url),
+                };
+                uploadedOgImage = true;
+            }
+        }
+    }
+
+    // Normalize non-uploaded ogImage values
+    if (!uploadedOgImage) {
+        if (seoData.ogImage === "" || seoData.ogImage === null) {
+            if (homePage.seo?.ogImage && typeof homePage.seo.ogImage === 'object') {
+                const ids = extractPublicIds(homePage.seo.ogImage);
+                if (ids.length > 0) await deleteMultipleImages(ids);
+            }
+            seoData.ogImage = { public_id: "", url: "" };
+        } else if (typeof seoData.ogImage === "string") {
+            if (seoData.ogImage === "pending") {
+                seoData.ogImage = homePage.seo?.ogImage || { public_id: "", url: "" };
+            } else {
+                seoData.ogImage = {
+                    public_id: (homePage.seo?.ogImage as any)?.public_id || "",
+                    url: optimizeOgImageUrl(seoData.ogImage),
+                };
+            }
+        } else if (seoData.ogImage && typeof seoData.ogImage === "object") {
+            if (seoData.ogImage.url === "pending") {
+                seoData.ogImage = homePage.seo?.ogImage || { public_id: "", url: "" };
+            } else if (seoData.ogImage.url) {
+                seoData.ogImage.url = optimizeOgImageUrl(seoData.ogImage.url);
+            }
+        }
+    }
+
+    // Keep description & metaDescription synced
+    const syncedDesc =
+        seoData.description ??
+        seoData.metaDescription ??
+        (homePage.seo as any)?.description ??
+        homePage.seo?.metaDescription ??
+        "";
+
+    const currentSeo = typeof (homePage.seo as any)?.toObject === "function"
+        ? (homePage.seo as any).toObject()
+        : { ...homePage.seo };
+
+    homePage.seo = {
+        ...currentSeo,
+        ...seoData,
+        description: syncedDesc,
+        metaDescription: syncedDesc,
+        noIndex: seoData.noIndex !== undefined ? Boolean(seoData.noIndex) : Boolean(currentSeo.noIndex),
+        ogTitle: seoData.ogTitle !== undefined ? seoData.ogTitle : (currentSeo.ogTitle || ""),
+        ogDescription: seoData.ogDescription !== undefined ? seoData.ogDescription : (currentSeo.ogDescription || ""),
+        canonicalUrl: seoData.canonicalUrl !== undefined ? seoData.canonicalUrl.trim() : (currentSeo.canonicalUrl || ""),
+    };
+
     await homePage.save();
+    await cacheDel(CACHE_KEYS.HOME_PAGE);
 
     res.status(200).json(ApiResponse.success(homePage, "SEO settings updated"));
 });
@@ -723,6 +854,7 @@ export const updateCarousel = asyncHandler(async (req: AuthRequest, res: Respons
 
     homePage.carousel.items = processedItems;
     await homePage.save();
+    await cacheDel(CACHE_KEYS.HOME_PAGE);
 
     res.status(200).json(ApiResponse.success(homePage, "Carousel updated"));
 });
@@ -857,19 +989,20 @@ export const updateSection = asyncHandler(async (req: AuthRequest, res: Response
         const newBanners = [...(sectionData.banners || [])];
         if (files && files.length > 0) {
             for (const file of files) {
-                // Expected format: "banners.0.image"
-                const match = file.fieldname.match(/banners\.(\d+)\.image/);
+                // Expected format: "banners.0.image" or "banners.0.video"
+                const match = file.fieldname.match(/banners\.(\d+)\.(image|video)/);
                 if (match) {
                     const idx = parseInt(match[1]);
+                    const field = match[2] as 'image' | 'video';
                     if (newBanners[idx]) {
                         const result = await uploadOnCloudinary(file.path, { folder: "home-cms" });
                         if (result) {
                             const oldBanner = currentSection.banners?.[idx];
-                            if (oldBanner && oldBanner.image && (oldBanner.image as any).public_id) {
-                                await deleteFromCloudinary((oldBanner.image as any).public_id);
+                            if (oldBanner && (oldBanner as any)[field] && ((oldBanner as any)[field] as any).public_id) {
+                                await deleteFromCloudinary(((oldBanner as any)[field] as any).public_id);
                             }
 
-                            newBanners[idx].image = { public_id: result.public_id, url: result.secure_url };
+                            (newBanners[idx] as any)[field] = { public_id: result.public_id, url: result.secure_url };
                         }
                     }
                 }
@@ -884,6 +1017,7 @@ export const updateSection = asyncHandler(async (req: AuthRequest, res: Response
     if (sectionData.bgGradient !== undefined) (homePage.sections[sectionIndex] as any).bgGradient = sectionData.bgGradient;
 
     await homePage.save();
+    await cacheDel(CACHE_KEYS.HOME_PAGE);
     res.status(200).json(ApiResponse.success(homePage, "Section updated"));
 });
 
@@ -907,6 +1041,7 @@ export const removeSection = asyncHandler(async (req: AuthRequest, res: Response
 
     homePage.sections = homePage.sections.filter(s => (s as any)._id?.toString() !== sectionId);
     await homePage.save();
+    await cacheDel(CACHE_KEYS.HOME_PAGE);
 
     res.status(200).json(ApiResponse.success(homePage, "Section removed"));
 });
@@ -934,6 +1069,7 @@ export const reorderSections = asyncHandler(async (req: AuthRequest, res: Respon
     homePage.sections.sort((a, b) => a.order - b.order);
 
     await homePage.save();
+    await cacheDel(CACHE_KEYS.HOME_PAGE);
     res.status(200).json(ApiResponse.success(homePage, "Sections reordered"));
 });
 
@@ -972,6 +1108,7 @@ export const updateHeader = asyncHandler(async (req: AuthRequest, res: Response)
     }
 
     await homePage.save();
+    await cacheDel(CACHE_KEYS.HOME_PAGE);
     res.status(200).json(ApiResponse.success(homePage, "Header settings updated"));
 });
 

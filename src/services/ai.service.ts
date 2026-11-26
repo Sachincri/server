@@ -458,22 +458,44 @@ class AiService {
      * Returns per-channel objects (appPush, whatsapp, email) plus an imagePrompt
      * that can be fed into an image generation API for a campaign banner.
      */
-    async generateStandardCampaignCopy(topic: string, campaignType: string, channels: string[], storeName?: string, storeContext?: any, visualContext?: string) {
+    async generateStandardCampaignCopy(
+        topic: string,
+        campaignType: string,
+        channels: string[],
+        storeName?: string,
+        storeContext?: any,
+        visualContext?: string,
+        promoContext?: {
+            couponCode?: string;
+            couponDiscountText?: string;
+            productName?: string;
+            productPrice?: string;
+            categoryName?: string;
+            ctaUrl?: string;
+        }
+    ) {
+        const promoSnippet = promoContext?.couponCode
+            ? ` Use code *${promoContext.couponCode}* (${promoContext.couponDiscountText || "Special Discount"})!`
+            : "";
+        const targetItem = promoContext?.productName
+            ? `${promoContext.productName}${promoContext.productPrice ? ` (${promoContext.productPrice})` : ""}`
+            : promoContext?.categoryName || "";
+
         const fallback = {
             appPush: {
-                title: `🔥 Special Offer!`,
-                body: `Check out our latest ${topic} deals on the app!`,
-                deepLink: "https://store.com/sale"
+                title: promoContext?.couponCode ? `🎁 Use ${promoContext.couponCode}!` : `🔥 Special Offer!`,
+                body: `${targetItem ? targetItem + " - " : ""}${topic.slice(0, 65)}`,
+                deepLink: promoContext?.ctaUrl || "https://store.com/sale"
             },
             whatsapp: {
-                body: `Hi there! 👋\n\nWe are launching our *${topic}* campaign! 🛍️✨\n\nCome check out the amazing new offers available right now! Don't miss out — limited time only! ⏰`,
-                buttons: ["Shop Now", "View Catalog"]
+                body: `Hi there! 👋\n\nWe are launching our *${topic}* campaign! 🛍️✨${targetItem ? `\nFeatured: *${targetItem}*` : ""}${promoSnippet}\n\nShop now — limited time only! ⏰`,
+                buttons: ["Shop Now", "View Offer"]
             },
             email: {
-                subject: `Big News: ${topic} is here!`,
-                htmlBody: `<div style="font-family:'Segoe UI',Arial,sans-serif;max-width:600px;margin:0 auto;"><img src="{{HERO_IMAGE_URL}}" alt="Campaign Banner" style="width:100%;border-radius:12px;"/><h1 style="text-align:center;color:#1a1a2e;">${topic}</h1><p style="text-align:center;color:#555;font-size:16px;">We are thrilled to announce our latest campaign. Shop now and enjoy the best deals!</p><div style="text-align:center;margin:24px 0;"><a href="{{SHOP_LINK}}" style="background:#4f46e5;color:#fff;padding:14px 32px;border-radius:8px;text-decoration:none;font-weight:bold;font-size:16px;">Shop Now →</a></div></div>`
+                subject: promoContext?.couponCode ? `${promoContext.couponCode}: ${topic.slice(0, 40)}` : `Big News: ${topic.slice(0, 48)}`,
+                htmlBody: `<div style="font-family:'Segoe UI',Arial,sans-serif;max-width:600px;margin:0 auto;background:#ffffff;border-radius:12px;overflow:hidden;"><img src="{{HERO_IMAGE_URL}}" alt="Campaign Banner" style="width:100%;display:block;"/><div style="padding:24px;"><h1 style="text-align:center;color:#1a1a2e;margin:0 0 12px;">${topic}</h1>${targetItem ? `<p style="text-align:center;color:#4f46e5;font-weight:bold;font-size:16px;margin:0 0 10px;">Featured: ${targetItem}</p>` : ""}${promoContext?.couponCode ? `<div style="text-align:center;margin:16px auto;padding:12px 20px;background:#eef2ff;border:2px dashed #4f46e5;border-radius:8px;max-width:300px;"><div style="font-size:12px;color:#4338ca;text-transform:uppercase;font-weight:bold;">Promo Code</div><div style="font-size:22px;font-weight:900;color:#1e1b4b;letter-spacing:2px;">${promoContext.couponCode}</div><div style="font-size:13px;color:#4338ca;">${promoContext.couponDiscountText || ""}</div></div>` : ""}<p style="text-align:center;color:#555;font-size:15px;line-height:1.5;">Don't miss out on our exclusive deals tailored just for you.</p><div style="text-align:center;margin:24px 0;"><a href="{{SHOP_LINK}}" style="background:#4f46e5;color:#fff;padding:14px 32px;border-radius:8px;text-decoration:none;font-weight:bold;font-size:16px;display:inline-block;">Shop Now →</a></div></div></div>`
             },
-            imagePrompt: `A vibrant, professional e-commerce marketing banner for "${topic}". Modern flat design with bold typography space, gradient background, and premium product showcase layout.`
+            imagePrompt: `A vibrant, professional e-commerce marketing banner for "${topic}"${targetItem ? ` showcasing ${targetItem}` : ""}. Modern design, premium lighting, rich studio product photography layout, no text.`
         };
 
         if (!process.env.GEMINI_API_KEY) return fallback;
@@ -517,6 +539,14 @@ Campaign Details:
 ${visualContext ? `
 VISUAL DIRECTION (CRITICAL: You MUST incorporate these specific visual elements or style into the imagePrompt):
 - ${visualContext}
+` : ""}
+
+${promoContext && (promoContext.couponCode || promoContext.productName || promoContext.categoryName || promoContext.ctaUrl) ? `
+ATTACHED OFFER / LINK DETAILS (MUST INCLUDE NATURALLY IN ALL CHANNEL COPY):
+${promoContext.couponCode ? `- Promo Coupon Code: "${promoContext.couponCode}" (${promoContext.couponDiscountText || "Special Discount"}). Highlight this code in a styled badge/box inside the Email HTML and mention it clearly in WhatsApp & Push!` : ""}
+${promoContext.productName ? `- Featured Product: ${promoContext.productName}${promoContext.productPrice ? ` (${promoContext.productPrice})` : ""}. Mention this product explicitly and feature matching imagery in imagePrompt.` : ""}
+${promoContext.categoryName ? `- Featured Category: ${promoContext.categoryName}. Tailor copy and visual style to this category.` : ""}
+${promoContext.ctaUrl ? `- Destination URL: ${promoContext.ctaUrl} (always use "{{SHOP_LINK}}" inside email href and deepLink)` : ""}
 ` : ""}
 
 ${storeContext ? `

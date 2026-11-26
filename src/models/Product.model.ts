@@ -44,7 +44,8 @@ const productSchema = new Schema<IProduct>(
         category: {
             type: Schema.Types.ObjectId,
             ref: "Category",
-            required: true,
+            required: false,
+            default: null,
         },
 
         subCategory: {
@@ -170,6 +171,11 @@ const productSchema = new Schema<IProduct>(
             },
         ],
         warranty: {
+            type: String,
+            default: "",
+            trim: true,
+        },
+        hsnCode: {
             type: String,
             default: "",
             trim: true,

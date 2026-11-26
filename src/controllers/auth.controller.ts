@@ -215,3 +215,22 @@ export const getMe = asyncHandler(
     );
   }
 );
+
+/**
+ * Issue a short-lived socket authentication token for cross-origin WebSocket clients.
+ */
+export const getSocketToken = asyncHandler(
+  async (req: AuthRequest, res: Response) => {
+    const user = req.user;
+
+    if (!user) {
+      throw new ApiError(401, "Authentication required");
+    }
+
+    const token = authService.signSocketToken(String(user._id));
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, private");
+    res.status(200).json(
+      ApiResponse.success({ token }, "Socket token generated")
+    );
+  }
+);

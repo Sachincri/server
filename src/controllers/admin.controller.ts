@@ -47,6 +47,21 @@ export const getAdminDashboard = asyncHandler(
     const combinedTaxRate = gstRate + taxRate;
     const gatewayFeeRate = taxEnabled ? (appSettings?.gatewayFeeRate ?? 2) / 100 : 0; // e.g. 0.02
 
+    // Deduct gateway fee ONLY on prepaid online orders (exclude COD orders)
+    const orderGatewayFeeExpr = {
+      $cond: [
+        { $in: [{ $toUpper: { $ifNull: ["$paymentInfo.method", ""] } }, ["COD", "CASH ON DELIVERY"]] },
+        0,
+        {
+          $cond: [
+            { $eq: ["$isPartialCod", true] },
+            { $multiply: [{ $ifNull: ["$advancePayment", 0] }, gatewayFeeRate] },
+            { $multiply: ["$totalPrice", gatewayFeeRate] }
+          ]
+        }
+      ]
+    };
+
     const [
       uncategorizedCount,
       paymentMethodAgg,
@@ -140,13 +155,13 @@ export const getAdminDashboard = asyncHandler(
           $group: {
             _id: null,
             totalRevenue: { $sum: "$totalPrice" },
-            totalProfit: { $sum: { $subtract: [{ $subtract: [{ $subtract: ["$totalPrice", { $ifNull: ["$shippingPrice", 0] }] }, { $add: ["$orderCost", { $multiply: ["$itemsPrice", combinedTaxRate] }] }] }, { $multiply: ["$totalPrice", gatewayFeeRate] }] } },
+            totalProfit: { $sum: { $subtract: [{ $subtract: [{ $subtract: ["$totalPrice", { $ifNull: ["$shippingPrice", 0] }] }, { $add: ["$orderCost", { $multiply: ["$itemsPrice", combinedTaxRate] }] }] }, orderGatewayFeeExpr] } },
             totalGrossSales: { $sum: "$grossSales" },
             totalCOGS: { $sum: "$orderCost" },
             totalDiscounts: { $sum: { $ifNull: ["$redeemCoins", 0] } },
             totalShipping: { $sum: { $ifNull: ["$shippingPrice", 0] } },
             totalTax: { $sum: { $multiply: ["$itemsPrice", combinedTaxRate] } },
-            totalGatewayFee: { $sum: { $multiply: ["$totalPrice", gatewayFeeRate] } },
+            totalGatewayFee: { $sum: orderGatewayFeeExpr },
           }
         },
       ]),
@@ -182,7 +197,7 @@ export const getAdminDashboard = asyncHandler(
             _id: null,
             orders: { $sum: 1 },
             revenue: { $sum: "$totalPrice" },
-            profit: { $sum: { $subtract: [{ $subtract: [{ $subtract: ["$totalPrice", { $ifNull: ["$shippingPrice", 0] }] }, { $add: ["$orderCost", { $multiply: ["$itemsPrice", combinedTaxRate] }] }] }, { $multiply: ["$totalPrice", gatewayFeeRate] }] } }
+            profit: { $sum: { $subtract: [{ $subtract: [{ $subtract: ["$totalPrice", { $ifNull: ["$shippingPrice", 0] }] }, { $add: ["$orderCost", { $multiply: ["$itemsPrice", combinedTaxRate] }] }] }, orderGatewayFeeExpr] } }
           },
         },
       ]),
@@ -213,7 +228,7 @@ export const getAdminDashboard = asyncHandler(
             _id: null,
             orders: { $sum: 1 },
             revenue: { $sum: "$totalPrice" },
-            profit: { $sum: { $subtract: [{ $subtract: [{ $subtract: ["$totalPrice", { $ifNull: ["$shippingPrice", 0] }] }, { $add: ["$orderCost", { $multiply: ["$itemsPrice", combinedTaxRate] }] }] }, { $multiply: ["$totalPrice", gatewayFeeRate] }] } }
+            profit: { $sum: { $subtract: [{ $subtract: [{ $subtract: ["$totalPrice", { $ifNull: ["$shippingPrice", 0] }] }, { $add: ["$orderCost", { $multiply: ["$itemsPrice", combinedTaxRate] }] }] }, orderGatewayFeeExpr] } }
           },
         },
       ]),
@@ -244,7 +259,7 @@ export const getAdminDashboard = asyncHandler(
             _id: null,
             orders: { $sum: 1 },
             revenue: { $sum: "$totalPrice" },
-            profit: { $sum: { $subtract: [{ $subtract: [{ $subtract: ["$totalPrice", { $ifNull: ["$shippingPrice", 0] }] }, { $add: ["$orderCost", { $multiply: ["$itemsPrice", combinedTaxRate] }] }] }, { $multiply: ["$totalPrice", gatewayFeeRate] }] } }
+            profit: { $sum: { $subtract: [{ $subtract: [{ $subtract: ["$totalPrice", { $ifNull: ["$shippingPrice", 0] }] }, { $add: ["$orderCost", { $multiply: ["$itemsPrice", combinedTaxRate] }] }] }, orderGatewayFeeExpr] } }
           },
         },
       ]),
@@ -275,7 +290,7 @@ export const getAdminDashboard = asyncHandler(
             _id: null,
             orders: { $sum: 1 },
             revenue: { $sum: "$totalPrice" },
-            profit: { $sum: { $subtract: [{ $subtract: [{ $subtract: ["$totalPrice", { $ifNull: ["$shippingPrice", 0] }] }, { $add: ["$orderCost", { $multiply: ["$itemsPrice", combinedTaxRate] }] }] }, { $multiply: ["$totalPrice", gatewayFeeRate] }] } }
+            profit: { $sum: { $subtract: [{ $subtract: [{ $subtract: ["$totalPrice", { $ifNull: ["$shippingPrice", 0] }] }, { $add: ["$orderCost", { $multiply: ["$itemsPrice", combinedTaxRate] }] }] }, orderGatewayFeeExpr] } }
           },
         },
       ]),
@@ -306,7 +321,7 @@ export const getAdminDashboard = asyncHandler(
             _id: null,
             orders: { $sum: 1 },
             revenue: { $sum: "$totalPrice" },
-            profit: { $sum: { $subtract: [{ $subtract: [{ $subtract: ["$totalPrice", { $ifNull: ["$shippingPrice", 0] }] }, { $add: ["$orderCost", { $multiply: ["$itemsPrice", combinedTaxRate] }] }] }, { $multiply: ["$totalPrice", gatewayFeeRate] }] } }
+            profit: { $sum: { $subtract: [{ $subtract: [{ $subtract: ["$totalPrice", { $ifNull: ["$shippingPrice", 0] }] }, { $add: ["$orderCost", { $multiply: ["$itemsPrice", combinedTaxRate] }] }] }, orderGatewayFeeExpr] } }
           },
         },
       ]),
@@ -337,7 +352,7 @@ export const getAdminDashboard = asyncHandler(
             _id: null,
             orders: { $sum: 1 },
             revenue: { $sum: "$totalPrice" },
-            profit: { $sum: { $subtract: [{ $subtract: [{ $subtract: ["$totalPrice", { $ifNull: ["$shippingPrice", 0] }] }, { $add: ["$orderCost", { $multiply: ["$itemsPrice", combinedTaxRate] }] }] }, { $multiply: ["$totalPrice", gatewayFeeRate] }] } }
+            profit: { $sum: { $subtract: [{ $subtract: [{ $subtract: ["$totalPrice", { $ifNull: ["$shippingPrice", 0] }] }, { $add: ["$orderCost", { $multiply: ["$itemsPrice", combinedTaxRate] }] }] }, orderGatewayFeeExpr] } }
           },
         },
       ]),
@@ -594,6 +609,21 @@ export const getAdminDashboard = asyncHandler(
             revenue: { $sum: "$totalPrice" },
             cost: { $sum: "$orderCost" },
             customers: { $addToSet: "$user" },
+            gatewayFees: {
+              $sum: {
+                $cond: [
+                  { $in: [{ $toUpper: { $ifNull: ["$paymentInfo.method", ""] } }, ["COD", "CASH ON DELIVERY"]] },
+                  0,
+                  {
+                    $cond: [
+                      { $eq: ["$isPartialCod", true] },
+                      { $multiply: [{ $ifNull: ["$advancePayment", 0] }, gatewayFeeRate] },
+                      { $multiply: ["$totalPrice", gatewayFeeRate] }
+                    ]
+                  }
+                ]
+              }
+            },
           },
         },
         { $sort: { _id: 1 } },
@@ -633,7 +663,7 @@ export const getAdminDashboard = asyncHandler(
         const cost = existing ? existing.cost : 0;
         const refundAmount = refund ? refund.refundAmount : 0;
         const taxAmount = grossSales * combinedTaxRate;
-        const gatewayFeeAmount = revenue * gatewayFeeRate;
+        const gatewayFeeAmount = existing ? (existing.gatewayFees || 0) : 0;
         
         const netRevenue = revenue - refundAmount;
         const netProfit = netRevenue - shippingFees - cost - taxAmount - gatewayFeeAmount;
@@ -689,6 +719,21 @@ export const getAdminDashboard = asyncHandler(
             revenue: { $sum: "$totalPrice" },
             cost: { $sum: "$orderCost" },
             customers: { $addToSet: "$user" },
+            gatewayFees: {
+              $sum: {
+                $cond: [
+                  { $in: [{ $toUpper: { $ifNull: ["$paymentInfo.method", ""] } }, ["COD", "CASH ON DELIVERY"]] },
+                  0,
+                  {
+                    $cond: [
+                      { $eq: ["$isPartialCod", true] },
+                      { $multiply: [{ $ifNull: ["$advancePayment", 0] }, gatewayFeeRate] },
+                      { $multiply: ["$totalPrice", gatewayFeeRate] }
+                    ]
+                  }
+                ]
+              }
+            },
           },
         },
         { $sort: { _id: 1 } },
@@ -727,7 +772,7 @@ export const getAdminDashboard = asyncHandler(
         const cost = existing ? existing.cost : 0;
         const refundAmount = refund ? refund.refundAmount : 0;
         const taxAmount = grossSales * combinedTaxRate;
-        const gatewayFeeAmount = revenue * gatewayFeeRate;
+        const gatewayFeeAmount = existing ? (existing.gatewayFees || 0) : 0;
         
         const netRevenue = revenue - refundAmount;
         const netProfit = netRevenue - shippingFees - cost - taxAmount - gatewayFeeAmount;
@@ -942,8 +987,28 @@ export const getProductAnalytics = asyncHandler(
               {
                 $group: {
                   _id: null,
-                  revenue: { $sum: { $multiply: ["$orderItems.sellingPrice", "$orderItems.quantity"] } },
-                  cost: { $sum: { $multiply: [{ $cond: { if: { $gt: ["$orderItems.actualPrice", 0] }, then: "$orderItems.actualPrice", else: { $multiply: ["$orderItems.sellingPrice", 0.6] } } }, "$orderItems.quantity"] } }
+                  revenue: {
+                    $sum: {
+                      $multiply: [
+                        { $ifNull: ["$orderItems.sellingPrice", { $ifNull: ["$orderItems.price", 0] }] },
+                        { $ifNull: ["$orderItems.quantity", 1] }
+                      ]
+                    }
+                  },
+                  cost: {
+                    $sum: {
+                      $multiply: [
+                        {
+                          $cond: {
+                            if: { $gt: ["$orderItems.actualPrice", 0] },
+                            then: "$orderItems.actualPrice",
+                            else: { $multiply: [{ $ifNull: ["$orderItems.sellingPrice", { $ifNull: ["$orderItems.price", 0] }] }, 0.6] }
+                          }
+                        },
+                        { $ifNull: ["$orderItems.quantity", 1] }
+                      ]
+                    }
+                  }
                 }
               }
             ],
@@ -1172,4 +1237,52 @@ export const deleteUser = asyncHandler(async (req: AuthRequest, res: Response) =
     throw ApiError.notFound("User not found");
   }
   res.status(200).json(ApiResponse.success(null, "User deleted successfully"));
+});
+
+export const bulkUpdateUsers = asyncHandler(async (req: AuthRequest, res: Response) => {
+  const { userIds, action, data } = req.body;
+  if (!Array.isArray(userIds) || userIds.length === 0) {
+    throw ApiError.badRequest("Please select at least one customer");
+  }
+
+  if (action === "delete") {
+    const result = await User.deleteMany({ _id: { $in: userIds } });
+    return res.status(200).json(
+      ApiResponse.success({
+        modifiedCount: result.deletedCount,
+        message: `${result.deletedCount} customer(s) deleted successfully`,
+      })
+    );
+  }
+
+  if (action === "role") {
+    if (!data?.role) throw ApiError.badRequest("Role is required");
+    const result = await User.updateMany(
+      { _id: { $in: userIds } },
+      { $set: { role: data.role } }
+    );
+    return res.status(200).json(
+      ApiResponse.success({
+        modifiedCount: result.modifiedCount,
+        message: `${result.modifiedCount} customer role(s) updated to ${data.role}`,
+      })
+    );
+  }
+
+  if (action === "coins") {
+    const coins = Number(data?.coins);
+    if (isNaN(coins) || coins === 0) throw ApiError.badRequest("Valid coin amount is required");
+    const result = await User.updateMany(
+      { _id: { $in: userIds } },
+      { $inc: { rewardPoints: coins } }
+    );
+    return res.status(200).json(
+      ApiResponse.success({
+        modifiedCount: result.modifiedCount,
+        message: `Updated coins for ${result.modifiedCount} customer(s)`,
+      })
+    );
+  }
+
+  throw ApiError.badRequest(`Unknown bulk action: ${action}`);
 });

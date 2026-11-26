@@ -13,6 +13,12 @@ import Settings from '../models/Settings.model';
 import Order from '../models/Order.model';
 import Product from '../models/Product.model';
 import User from '../models/User.model';
+import {
+    computeLeaderboardPeriodRange,
+    escapeRegex,
+    isOrderWithinContestWindow,
+    normalizeWalletAdjustType,
+} from '../utils/shareHelpers';
 
 // ─────────────────────────────────────────────────────────────────────
 // HELPER: Generate idempotent transaction hash
@@ -31,6 +37,57 @@ async function getOrCreateWallet(userId: mongoose.Types.ObjectId | string) {
         wallet = await Wallet.create({ user: userId });
     }
     return wallet;
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// HELPER: Get or create default store share link for user
+// ─────────────────────────────────────────────────────────────────────
+export async function getOrCreateDefaultStoreShareLink(userId: mongoose.Types.ObjectId | string) {
+    const userObjId = typeof userId === 'string' ? new mongoose.Types.ObjectId(userId) : userId;
+
+    let shareLink = await ShareLink.findOne({
+        user: userObjId,
+        type: 'store',
+        isActive: true,
+    });
+
+    if (shareLink) {
+        return shareLink;
+    }
+
+    const rawSuffix = String(userObjId).slice(-6).toUpperCase();
+    let preferredCode = `REF${rawSuffix}`;
+
+    const codeConflict = await ShareLink.findOne({ code: preferredCode });
+    if (codeConflict && String(codeConflict.user) !== String(userObjId)) {
+        preferredCode = `REF${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+    }
+
+    try {
+        shareLink = await ShareLink.create({
+            user: userObjId,
+            type: 'store',
+            code: preferredCode,
+            isActive: true,
+        });
+    } catch (err: any) {
+        if (err.code === 11000) {
+            shareLink = await ShareLink.findOne({ user: userObjId, type: 'store', isActive: true });
+            if (!shareLink) {
+                shareLink = await ShareLink.create({
+                    user: userObjId,
+                    type: 'store',
+                    code: `REF${crypto.randomBytes(4).toString('hex').toUpperCase()}`,
+                    isActive: true,
+                });
+            }
+        } else {
+            throw err;
+        }
+    }
+
+    await getOrCreateWallet(userObjId);
+    return shareLink;
 }
 
 // ─────────────────────────────────────────────────────────────────────
@@ -63,11 +120,50 @@ async function getShareSettings() {
 export const createShareLink = asyncHandler(
     async (req: AuthRequest, res: Response): Promise<void> => {
         const userId = req.user!._id;
-        const { productId, type = 'product' } = req.body;
+        const { productId, customCode } = req.body;
+        const type: 'product' | 'store' = req.body.type || (productId ? 'product' : 'store');
 
         const settings = await getShareSettings();
         if (!settings.shareEnabled) {
             throw ApiError.badRequest('Share feature is currently disabled');
+        }
+
+        let codeToUse: string | undefined = undefined;
+        if (customCode) {
+            const cleanCode = String(customCode).trim().toUpperCase();
+            if (!/^[A-Z0-9_-]{3,20}$/.test(cleanCode)) {
+                throw ApiError.badRequest('Custom code must be 3-20 alphanumeric characters');
+            }
+            const existingCode = await ShareLink.findOne({ code: cleanCode });
+            if (existingCode) {
+                if (String(existingCode.user) === String(userId)) {
+                    const base = process.env.FRONTEND_URL || 'http://localhost:3000';
+                    const existingUrl =
+                        existingCode.type === 'product' && existingCode.product
+                            ? `${base}/product/${existingCode.product}?ref=${existingCode.code}`
+                            : `${base}/?ref=${existingCode.code}`;
+                    res.status(200).json(
+                        ApiResponse.success({
+                            shareLink: existingCode,
+                            shareUrl: existingUrl,
+                        }, 'Existing share link found')
+                    );
+                    return;
+                }
+                throw ApiError.badRequest('This referral code is already taken. Please choose another.');
+            }
+            codeToUse = cleanCode;
+        }
+
+        if (type === 'store' && !codeToUse) {
+            const existingStoreLink = await getOrCreateDefaultStoreShareLink(userId);
+            res.status(200).json(
+                ApiResponse.success({
+                    shareLink: existingStoreLink,
+                    shareUrl: `${process.env.FRONTEND_URL || 'http://localhost:3000'}/?ref=${existingStoreLink.code}`,
+                }, 'Store share link retrieved')
+            );
+            return;
         }
 
         // Validate product exists (for product links)
@@ -86,7 +182,7 @@ export const createShareLink = asyncHandler(
         }
 
         // Check if user already has an active link for this product
-        if (type === 'product' && productId) {
+        if (type === 'product' && productId && !codeToUse) {
             const existingLink = await ShareLink.findOne({
                 user: userId,
                 product: productId,
@@ -96,7 +192,7 @@ export const createShareLink = asyncHandler(
                 res.status(200).json(
                     ApiResponse.success({
                         shareLink: existingLink,
-                        shareUrl: `${process.env.FRONTEND_URL || 'http://localhost:3000'}/share/${existingLink.code}`,
+                        shareUrl: `${process.env.FRONTEND_URL || 'http://localhost:3000'}/product/${productId}?ref=${existingLink.code}`,
                     }, 'Existing share link found')
                 );
                 return;
@@ -112,16 +208,22 @@ export const createShareLink = asyncHandler(
             user: userId,
             product: type === 'product' ? productId : undefined,
             type,
+            code: codeToUse,
             expiresAt,
         });
 
         // Ensure user has a wallet
         await getOrCreateWallet(userId);
 
+        const baseUrl = process.env.FRONTEND_URL || 'http://localhost:3000';
+        const shareUrl = type === 'store'
+            ? `${baseUrl}/?ref=${shareLink.code}`
+            : `${baseUrl}/product/${productId}?ref=${shareLink.code}`;
+
         res.status(201).json(
             ApiResponse.created({
                 shareLink,
-                shareUrl: `${process.env.FRONTEND_URL || 'http://localhost:3000'}/share/${shareLink.code}`,
+                shareUrl,
             }, 'Share link created successfully')
         );
     }
@@ -184,6 +286,10 @@ export const resolveShareLink = asyncHandler(
 export const getMyShareLinks = asyncHandler(
     async (req: AuthRequest, res: Response) => {
         const userId = req.user!._id;
+
+        // Ensure user has at least their default store share link
+        await getOrCreateDefaultStoreShareLink(userId);
+
         const page = parseInt(req.query.page as string) || 1;
         const limit = Math.min(parseInt(req.query.limit as string) || 20, 50);
         const skip = (page - 1) * limit;
@@ -253,7 +359,50 @@ export async function processCommissionInternal(
     const order = await Order.findById(orderId);
     if (!order) return null;
 
-    const shareLink = await ShareLink.findOne({ code: shareCode, isActive: true });
+    const trimmedCode = String(shareCode || '').trim();
+    if (!trimmedCode) return null;
+
+    // 1. Try finding active share link directly (case-insensitive, escaped regex)
+    let shareLink = await ShareLink.findOne({
+        code: { $regex: new RegExp(`^${escapeRegex(trimmedCode)}$`, 'i') },
+        isActive: true,
+    });
+
+    // Reject expired product links cleanly
+    if (shareLink && shareLink.expiresAt && shareLink.expiresAt < new Date()) {
+        shareLink.isActive = false;
+        await shareLink.save();
+        shareLink = null;
+    }
+
+    // 2. If not found, resolve derived code (e.g. REF<userSuffix> or userId)
+    if (!shareLink) {
+        if (trimmedCode.toUpperCase().startsWith('REF')) {
+            const suffix = trimmedCode.slice(3).trim().toUpperCase();
+            if (suffix.length === 6 && /^[0-9A-F]{6}$/.test(suffix)) {
+                const [matchedUser] = await User.aggregate([
+                    {
+                        $project: {
+                            suffix: {
+                                $toUpper: { $substrBytes: [{ $toString: '$_id' }, 18, 6] },
+                            },
+                        },
+                    },
+                    { $match: { suffix } },
+                    { $limit: 1 },
+                ]);
+                if (matchedUser) {
+                    shareLink = await getOrCreateDefaultStoreShareLink(matchedUser._id);
+                }
+            }
+        } else if (mongoose.Types.ObjectId.isValid(trimmedCode)) {
+            const matchedUser = await User.findById(trimmedCode).select('_id').lean();
+            if (matchedUser) {
+                shareLink = await getOrCreateDefaultStoreShareLink(matchedUser._id);
+            }
+        }
+    }
+
     if (!shareLink) return null;
 
     // Prevent self-referral fraud
@@ -261,11 +410,11 @@ export async function processCommissionInternal(
         return null;
     }
 
-    // Check if commission already processed for this order
+    // Check if commission already processed for this order (any active/pending commission by order)
     const existingTx = await WalletTransaction.findOne({
         order: orderId,
-        shareLink: shareLink._id,
         type: 'commission',
+        status: { $in: ['pending', 'completed'] },
     });
     if (existingTx) {
         return null;
@@ -288,7 +437,11 @@ export async function processCommissionInternal(
     session.startTransaction();
 
     try {
-        const wallet = await getOrCreateWallet(shareLink.user);
+        let wallet = await Wallet.findOne({ user: shareLink.user }).session(session);
+        if (!wallet) {
+            const [createdWallet] = await Wallet.create([{ user: shareLink.user }], { session });
+            wallet = createdWallet;
+        }
 
         // Check wallet frozen
         if (wallet.isFrozen) {
@@ -462,16 +615,19 @@ export async function cancelCommissionForOrder(
                 }
             }
 
-            // Revert contest entries
+            // Revert contest entries matching this order's amount & window
             const contests = await ShareContest.find({
                 'entries.user': tx.user,
                 status: 'active',
             }).session(session);
 
             for (const contest of contests) {
-                if (order.totalPrice >= contest.minPurchaseAmount) {
+                if (
+                    order.totalPrice >= contest.minPurchaseAmount &&
+                    isOrderWithinContestWindow(order.createdAt, contest.startDate, contest.endDate)
+                ) {
                     const entry = contest.entries.find((e) => e.user.toString() === tx.user.toString());
-                    if (entry) {
+                    if (entry && entry.qualifiedOrders > 0) {
                         entry.qualifiedOrders = Math.max(0, entry.qualifiedOrders - 1);
                         entry.qualifiedRevenue = Math.max(0, entry.qualifiedRevenue - order.totalPrice);
                         contest.totalQualifiedOrders = Math.max(0, contest.totalQualifiedOrders - 1);
@@ -557,7 +713,10 @@ export const releasePendingCommission = asyncHandler(
  */
 export const getMyWallet = asyncHandler(
     async (req: AuthRequest, res: Response) => {
-        const wallet = await getOrCreateWallet(req.user!._id);
+        const [wallet] = await Promise.all([
+            getOrCreateWallet(req.user!._id),
+            getOrCreateDefaultStoreShareLink(req.user!._id),
+        ]);
 
         res.status(200).json(
             ApiResponse.success({
@@ -751,24 +910,27 @@ export async function syncDeliveredOrders(userId?: string): Promise<number> {
 export const getLeaderboard = asyncHandler(
     async (req: AuthRequest, res: Response) => {
         const limit = Math.min(parseInt(req.query.limit as string) || 20, 100);
-        const period = req.query.period as string || 'all'; // all, month, week
+        const period = (req.query.period as string) || 'all'; // all, month, week
 
         const settings = await getShareSettings();
-        const returnDays = settings.shareReturnPolicyDays || 7;
-        const returnCutoff = new Date(Date.now() - returnDays * 24 * 60 * 60 * 1000);
-        const minThreshold = settings.shareMinPurchaseForLeaderboard || 2000;
+        const returnDays = settings.shareReturnPolicyDays ?? 7;
+        const minThreshold = settings.shareMinPurchaseForLeaderboard ?? 2000;
 
         // Sync eligible delivered orders past return window
         await syncDeliveredOrders();
 
-        let dateFilter: any = {};
-        if (period === 'month') {
-            dateFilter.deliveredAt = { $gte: new Date(new Date().setDate(1)) };
-        } else if (period === 'week') {
-            const weekAgo = new Date();
-            weekAgo.setDate(weekAgo.getDate() - 7);
-            dateFilter.deliveredAt = { $gte: weekAgo };
+        const { returnCutoff, deliveredFrom } = computeLeaderboardPeriodRange(period, returnDays);
+        const deliveredAtFilter: any = { $lte: returnCutoff };
+        if (deliveredFrom) {
+            deliveredAtFilter.$gte = deliveredFrom;
         }
+
+        const commissionRate = settings.shareCommissionRate ?? 5;
+        const fixedCommission = settings.shareFixedCommission ?? 50;
+        const commissionExpr =
+            settings.shareCommissionType === 'fixed'
+                ? { $multiply: ['$totalPurchases', fixedCommission] }
+                : { $round: [{ $multiply: ['$totalRevenue', commissionRate / 100] }, 0] };
 
         // Aggregate verified delivered orders past return window
         const verifiedLeaderboard = await Order.aggregate([
@@ -776,7 +938,7 @@ export const getLeaderboard = asyncHandler(
                 $match: {
                     referredBy: { $exists: true, $ne: null },
                     orderStatus: 'Delivered',
-                    deliveredAt: { $lte: returnCutoff, ...(dateFilter.deliveredAt ? { $gte: dateFilter.deliveredAt.$gte } : {}) },
+                    deliveredAt: deliveredAtFilter,
                     ...(minThreshold > 0 ? { totalPrice: { $gte: minThreshold } } : {}),
                 },
             },
@@ -817,12 +979,8 @@ export const getLeaderboard = asyncHandler(
                     totalPurchases: 1,
                     totalOrders: '$totalPurchases',
                     totalRevenue: 1,
-                    totalCommission: {
-                        $round: [{ $multiply: ['$totalRevenue', (settings.shareCommissionRate || 5) / 100] }, 0],
-                    },
-                    totalEarnings: {
-                        $round: [{ $multiply: ['$totalRevenue', (settings.shareCommissionRate || 5) / 100] }, 0],
-                    },
+                    totalCommission: commissionExpr,
+                    totalEarnings: commissionExpr,
                     totalClicks: { $sum: '$links.clicks' },
                 },
             },
@@ -909,10 +1067,21 @@ export const getLeaderboard = asyncHandler(
 export const getMyShareStats = asyncHandler(
     async (req: AuthRequest, res: Response) => {
         const userId = req.user!._id;
+        const userObjId = new mongoose.Types.ObjectId(userId.toString());
 
-        const [linkStats, wallet] = await Promise.all([
+        const settings = await getShareSettings();
+        const returnDays = settings.shareReturnPolicyDays ?? 7;
+        const returnCutoff = new Date(Date.now() - returnDays * 24 * 60 * 60 * 1000);
+
+        // Ensure default store share link exists & sync any eligible delivered orders
+        await Promise.all([
+            getOrCreateDefaultStoreShareLink(userId),
+            syncDeliveredOrders(String(userId)),
+        ]);
+
+        const [linkStats, wallet, verifiedPurchases] = await Promise.all([
             ShareLink.aggregate([
-                { $match: { user: new mongoose.Types.ObjectId(userId.toString()) } },
+                { $match: { user: userObjId } },
                 {
                     $group: {
                         _id: null,
@@ -927,6 +1096,11 @@ export const getMyShareStats = asyncHandler(
                 },
             ]),
             getOrCreateWallet(userId),
+            Order.countDocuments({
+                referredBy: userObjId,
+                orderStatus: 'Delivered',
+                deliveredAt: { $lte: returnCutoff },
+            }),
         ]);
 
         const stats = linkStats[0] || {
@@ -938,6 +1112,7 @@ export const getMyShareStats = asyncHandler(
             ApiResponse.success({
                 ...stats,
                 _id: undefined,
+                verifiedPurchases,
                 walletBalance: wallet.balance,
                 pendingBalance: wallet.pendingBalance,
                 lifetimeEarnings: wallet.lifetimeEarnings,
@@ -996,8 +1171,8 @@ export const createContest = asyncHandler(
         const contest = await ShareContest.create({
             title,
             description: description || '',
-            targetOrders: Number(targetOrders) || 50,
-            minPurchaseAmount: Number(minPurchaseAmount) || 2000,
+            targetOrders: targetOrders !== undefined ? Number(targetOrders) : 50,
+            minPurchaseAmount: minPurchaseAmount !== undefined ? Number(minPurchaseAmount) : 2000,
             winnerCount,
             prizes,
             prizeType: prizeType || 'fixed',
@@ -1124,7 +1299,7 @@ export const updateContest = asyncHandler(
 
         const allowedFields = [
             'title', 'description', 'targetOrders', 'minPurchaseAmount',
-            'winnerCount', 'prizeType', 'prizeAmount', 'status', 'startDate', 'endDate',
+            'winnerCount', 'prizes', 'selectionMethod', 'prizeType', 'prizeAmount', 'status', 'startDate', 'endDate',
         ];
 
         for (const field of allowedFields) {
@@ -1148,6 +1323,7 @@ async function autoPopulateContestEntries(contest: any) {
     if (!contest.entries || contest.entries.length === 0) {
         const query: any = {
             referredBy: { $exists: true, $ne: null },
+            orderStatus: { $nin: ['Cancelled', 'Returned'] },
         };
         if (contest.startDate && contest.endDate) {
             query.createdAt = { $gte: contest.startDate, $lte: contest.endDate };
@@ -1168,38 +1344,29 @@ async function autoPopulateContestEntries(contest: any) {
         ]);
 
         if (orders.length > 0) {
-            contest.entries = orders.map((o: any) => ({
-                user: o._id,
-                shareLink: o._id,
-                qualifiedOrders: o.qualifiedOrders,
-                qualifiedRevenue: o.qualifiedRevenue,
-                enteredAt: new Date(),
-            }));
-            contest.totalQualifiedOrders = orders.reduce((sum: number, o: any) => sum + o.qualifiedOrders, 0);
-            await contest.save();
-        } else {
-            // Also check ShareLink purchases if no direct orders match date window
-            const links = await ShareLink.aggregate([
-                { $match: { purchases: { $gt: 0 } } },
-                {
-                    $group: {
-                        _id: '$user',
-                        qualifiedOrders: { $sum: '$purchases' },
-                        qualifiedRevenue: { $sum: '$totalRevenue' },
-                    },
-                },
-            ]);
-            if (links.length > 0) {
-                contest.entries = links.map((l: any) => ({
-                    user: l._id,
-                    shareLink: l._id,
-                    qualifiedOrders: l.qualifiedOrders,
-                    qualifiedRevenue: l.qualifiedRevenue,
+            const userIds = orders.map((o: any) => o._id);
+            const links = await ShareLink.find({ user: { $in: userIds }, isActive: true })
+                .select('_id user')
+                .lean();
+            const linkByUser = new Map<string, any>();
+            for (const l of links) {
+                if (!linkByUser.has(String(l.user))) linkByUser.set(String(l.user), l._id);
+            }
+
+            contest.entries = orders
+                .filter((o: any) => linkByUser.has(String(o._id)))
+                .map((o: any) => ({
+                    user: o._id,
+                    shareLink: linkByUser.get(String(o._id)),
+                    qualifiedOrders: o.qualifiedOrders,
+                    qualifiedRevenue: o.qualifiedRevenue,
                     enteredAt: new Date(),
                 }));
-                contest.totalQualifiedOrders = links.reduce((sum: number, l: any) => sum + l.qualifiedOrders, 0);
-                await contest.save();
-            }
+            contest.totalQualifiedOrders = contest.entries.reduce(
+                (sum: number, e: any) => sum + e.qualifiedOrders,
+                0
+            );
+            await contest.save();
         }
     }
 }
@@ -1336,33 +1503,39 @@ export const completeContest = asyncHandler(
                     prize = Math.round(contest.prizeAmount / contest.winnerCount) || contest.prizeAmount;
                 }
 
-                // Credit prize to winner's wallet
-                const wallet = await getOrCreateWallet(winnerUserId);
-                const balanceBefore = wallet.balance;
-                wallet.balance += prize;
-                wallet.lifetimeEarnings += prize;
-                await wallet.save({ session });
+                // Credit prize to winner's wallet inside transaction session
+                let wallet = await Wallet.findOne({ user: winnerUserId }).session(session);
+                if (!wallet) {
+                    const [createdWallet] = await Wallet.create([{ user: winnerUserId }], { session });
+                    wallet = createdWallet;
+                }
+                if (prize > 0) {
+                    const balanceBefore = wallet.balance;
+                    wallet.balance += prize;
+                    wallet.lifetimeEarnings += prize;
+                    await wallet.save({ session });
 
-                const txHash = generateTxHash(
-                    winnerUserId.toString(), 'contest_reward', String(contest._id), prize
-                );
+                    const txHash = generateTxHash(
+                        winnerUserId.toString(), 'contest_reward', `${contest._id}_${rank}`, prize
+                    );
 
-                await WalletTransaction.create(
-                    [{
-                        wallet: wallet._id,
-                        user: winnerUserId,
-                        type: 'contest_reward',
-                        amount: prize,
-                        balanceBefore,
-                        balanceAfter: wallet.balance,
-                        status: 'completed',
-                        description: `Contest Lucky Draw Prize #${rank} (${prizeTitle}) - "${contest.title}" [Won with ${winningTickets} tickets, ${winProbability} probability]`,
-                        referenceType: 'contest',
-                        referenceId: contest._id,
-                        txHash,
-                    }],
-                    { session }
-                );
+                    await WalletTransaction.create(
+                        [{
+                            wallet: wallet._id,
+                            user: winnerUserId,
+                            type: 'contest_reward',
+                            amount: prize,
+                            balanceBefore,
+                            balanceAfter: wallet.balance,
+                            status: 'completed',
+                            description: `Contest Lucky Draw Prize #${rank} (${prizeTitle}) - "${contest.title}" [Won with ${winningTickets} tickets, ${winProbability} probability]`,
+                            referenceType: 'contest',
+                            referenceId: contest._id,
+                            txHash,
+                        }],
+                        { session }
+                    );
+                }
 
                 winners.push({
                     user: winnerUserId,
@@ -1422,6 +1595,7 @@ export const getAdminOverview = asyncHandler(
             totalLinks,
             activeLinks,
             totalWallets,
+            walletStats,
             linkStats,
             commissionStats,
             activeContests,
@@ -1429,6 +1603,15 @@ export const getAdminOverview = asyncHandler(
             ShareLink.countDocuments(),
             ShareLink.countDocuments({ isActive: true }),
             Wallet.countDocuments(),
+            Wallet.aggregate([
+                {
+                    $group: {
+                        _id: null,
+                        totalCirculatingBalance: { $sum: '$balance' },
+                        totalPendingCommission: { $sum: '$pendingBalance' },
+                    },
+                },
+            ]),
             ShareLink.aggregate([
                 {
                     $group: {
@@ -1455,12 +1638,15 @@ export const getAdminOverview = asyncHandler(
 
         const stats = linkStats[0] || { totalClicks: 0, totalPurchases: 0, totalRevenue: 0, totalCommission: 0 };
         const commission = commissionStats[0] || { totalPaid: 0, count: 0 };
+        const walletTotals = walletStats[0] || { totalCirculatingBalance: 0, totalPendingCommission: 0 };
 
         res.status(200).json(
             ApiResponse.success({
                 totalLinks,
                 activeLinks,
                 totalWallets,
+                totalCirculatingBalance: walletTotals.totalCirculatingBalance,
+                totalPendingCommission: walletTotals.totalPendingCommission,
                 totalClicks: stats.totalClicks,
                 totalPurchases: stats.totalPurchases,
                 totalRevenue: stats.totalRevenue,
@@ -1559,8 +1745,9 @@ export const adminWalletAdjust = asyncHandler(
         const { userId } = req.params;
         const { amount, type, description } = req.body;
 
+        const normalizedType = normalizeWalletAdjustType(type);
         if (!amount || amount === 0) throw ApiError.badRequest('Amount is required and must be non-zero');
-        if (!['admin_credit', 'admin_debit'].includes(type)) {
+        if (!['admin_credit', 'admin_debit'].includes(normalizedType)) {
             throw ApiError.badRequest('Type must be admin_credit or admin_debit');
         }
 
@@ -1574,7 +1761,7 @@ export const adminWalletAdjust = asyncHandler(
             const absAmount = Math.abs(amount);
             const balanceBefore = wallet.balance;
 
-            if (type === 'admin_debit') {
+            if (normalizedType === 'admin_debit') {
                 if (wallet.balance < absAmount) {
                     throw ApiError.badRequest('Insufficient wallet balance for debit');
                 }
@@ -1586,18 +1773,18 @@ export const adminWalletAdjust = asyncHandler(
 
             await wallet.save({ session });
 
-            const txHash = generateTxHash(userId, type, req.user!._id.toString(), absAmount);
+            const txHash = generateTxHash(userId, normalizedType, req.user!._id.toString(), absAmount);
 
             await WalletTransaction.create(
                 [{
                     wallet: wallet._id,
                     user: userId,
-                    type,
-                    amount: type === 'admin_debit' ? -absAmount : absAmount,
+                    type: normalizedType,
+                    amount: normalizedType === 'admin_debit' ? -absAmount : absAmount,
                     balanceBefore,
                     balanceAfter: wallet.balance,
                     status: 'completed',
-                    description: description || `${type === 'admin_credit' ? 'Credit' : 'Debit'} by admin`,
+                    description: description || `${normalizedType === 'admin_credit' ? 'Credit' : 'Debit'} by admin`,
                     referenceType: 'manual',
                     ipAddress: req.ip,
                     userAgent: req.headers['user-agent'],
@@ -1611,7 +1798,7 @@ export const adminWalletAdjust = asyncHandler(
             res.status(200).json(
                 ApiResponse.success({
                     balance: wallet.balance,
-                    adjustment: type === 'admin_debit' ? -absAmount : absAmount,
+                    adjustment: normalizedType === 'admin_debit' ? -absAmount : absAmount,
                 }, 'Wallet adjusted successfully')
             );
         } catch (error) {
@@ -1723,9 +1910,9 @@ export const getMyReferredOrders = asyncHandler(
     async (req: AuthRequest, res: Response) => {
         const userId = req.user!._id;
         const settings = await getShareSettings();
-        const returnDays = settings.shareReturnPolicyDays || 7;
+        const returnDays = settings.shareReturnPolicyDays ?? 7;
         const returnMs = returnDays * 24 * 60 * 60 * 1000;
-        const minLeaderboard = settings.shareMinPurchaseForLeaderboard || 2000;
+        const minLeaderboard = settings.shareMinPurchaseForLeaderboard ?? 2000;
 
         // Sync any orders whose return window just completed
         await syncDeliveredOrders(String(userId));

@@ -270,6 +270,71 @@ class RAGService {
     }
 
     /**
+     * Ingest or update a single product in the RAG knowledge base.
+     * Can be invoked immediately when a product is created or updated.
+     */
+    async syncSingleProduct(productId: string | mongoose.Types.ObjectId, userId?: string): Promise<boolean> {
+        try {
+            const product = await Product.findById(productId)
+                .populate("category", "name")
+                .populate("brand", "name")
+                .lean();
+
+            if (!product) {
+                logger.warn(`RAG single product sync: Product ${productId} not found`);
+                return false;
+            }
+
+            const sourceId = product._id.toString();
+            const productText = EmbeddingService.buildProductText(product as any);
+            const fullText = `${productText}\nPrice: ₹${product.sellingPrice}${product.maximumRetailPrice > product.sellingPrice ? ` (MRP: ₹${product.maximumRetailPrice}, ${product.discount}% off)` : ""}\nStock: ${product.stock > 0 ? "In Stock" : "Out of Stock"}`;
+
+            // Check if document already exists for this product
+            const existing = await KnowledgeDocument.findOne({ sourceType: "product", sourceId });
+            if (existing) {
+                if (existing.chunks?.length && this.vectorDB.isAvailable()) {
+                    const chunkIds = existing.chunks.map((c) => c.chunkId);
+                    await this.vectorDB.deleteByIds("knowledge", chunkIds);
+                }
+                await KnowledgeDocument.deleteOne({ _id: existing._id });
+            }
+
+            await this.ingestDocument(
+                product.name,
+                fullText,
+                "product",
+                userId || (product.seller ? String(product.seller) : undefined),
+                sourceId
+            );
+
+            logger.info(`RAG: Successfully synced product "${product.name}" (${sourceId}) to knowledge base.`);
+            return true;
+        } catch (error: any) {
+            logger.error(`RAG single product sync error for ${productId}: ${error.message}`);
+            return false;
+        }
+    }
+
+    /**
+     * Delete a product's document and vectors from RAG knowledge base.
+     */
+    async deleteProductKnowledge(productId: string): Promise<void> {
+        try {
+            const existing = await KnowledgeDocument.findOne({ sourceType: "product", sourceId: productId });
+            if (existing) {
+                if (existing.chunks?.length && this.vectorDB.isAvailable()) {
+                    const chunkIds = existing.chunks.map((c) => c.chunkId);
+                    await this.vectorDB.deleteByIds("knowledge", chunkIds);
+                }
+                await KnowledgeDocument.deleteOne({ _id: existing._id });
+                logger.info(`RAG: Deleted knowledge document and vectors for product ${productId}`);
+            }
+        } catch (error: any) {
+            logger.error(`RAG delete error for product ${productId}: ${error.message}`);
+        }
+    }
+
+    /**
      * Auto-sync store policies from Settings.
      */
     async syncPolicies(): Promise<void> {

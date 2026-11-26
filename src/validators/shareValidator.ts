@@ -9,6 +9,12 @@ export const createShareLinkValidator = [
         .optional()
         .isIn(['product', 'store'])
         .withMessage('Type must be product or store'),
+    body('customCode')
+        .optional()
+        .isString()
+        .trim()
+        .matches(/^[A-Za-z0-9_-]{3,20}$/)
+        .withMessage('Custom code must be 3-20 alphanumeric characters'),
 ];
 
 export const resolveShareLinkValidator = [

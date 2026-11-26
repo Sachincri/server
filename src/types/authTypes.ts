@@ -12,6 +12,16 @@ export interface IAddress {
   name: string;
 }
 
+export interface IConsentPreferences {
+  analytics: boolean;
+  marketing: boolean;
+  emailMarketing: boolean;
+  whatsappMarketing: boolean;
+  privacyNoticeAccepted: boolean;
+  privacyPolicyVersion: string;
+  updatedAt?: Date;
+}
+
 export interface IUser extends Document {
   _id: mongoose.Types.ObjectId;
   name: string;
@@ -24,6 +34,9 @@ export interface IUser extends Document {
   isEmailVerified: boolean;
   isPhoneVerified: boolean;
   active: boolean;
+  isAnonymized?: boolean;
+  anonymizedAt?: Date;
+  consentPreferences?: IConsentPreferences;
   loginAttempts: number;
   lockUntil?: Date;
   refreshToken?: string;

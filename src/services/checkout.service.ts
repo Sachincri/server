@@ -33,6 +33,9 @@ interface FinalizeCheckoutInput {
   shippingInfo: any;
   payment: PaymentRecordInput;
   referralCode?: string;
+  isPartialCod?: boolean;
+  advanceAmount?: number;
+  remainingBalance?: number;
 }
 
 interface FinalizeCheckoutResult {
@@ -78,7 +81,7 @@ const buildShippingInfo = (shippingInfo: any, userName?: string, userEmail?: str
 const buildServerOrderItems = async (cart: any, session?: ClientSession) => {
   const productIds = cart.items.map((item: any) => item.product);
   const products = await withSession(
-    Product.find({ _id: { $in: productIds } }).select("name sellingPrice actualPrice weight stock isActive images"),
+    Product.find({ _id: { $in: productIds } }).select("name sellingPrice actualPrice weight stock isActive images hsnCode"),
     session
   );
   const productMap = new Map(products.map((product: any) => [product._id.toString(), product]));
@@ -108,6 +111,7 @@ const buildServerOrderItems = async (cart: any, session?: ClientSession) => {
       quantity: item.quantity,
       size: item.variant?.size,
       color: item.variant?.color,
+      hsnCode: product.hsnCode || "",
       status: "Ordered",
     };
   });
@@ -181,7 +185,12 @@ const finalizeInSession = async (
   input: FinalizeCheckoutInput,
   session?: ClientSession
 ): Promise<FinalizeCheckoutResult> => {
-  if (Math.abs(input.payment.amount - input.validation.finalAmount) > 0.01) {
+  const isPartial = Boolean(input.isPartialCod);
+  const expectedPayment = isPartial
+    ? (input.advanceAmount || input.payment.amount)
+    : input.validation.finalAmount;
+
+  if (Math.abs(input.payment.amount - expectedPayment) > 0.01) {
     throw ApiError.badRequest("Payment amount mismatch. Please contact support.");
   }
 
@@ -199,6 +208,9 @@ const finalizeInSession = async (
     capturedAt: new Date(),
   }], { session: session || undefined });
 
+  const advance = isPartial ? (input.advanceAmount || input.payment.amount) : input.validation.finalAmount;
+  const remaining = isPartial ? (input.remainingBalance ?? Math.max(0, input.validation.finalAmount - advance)) : 0;
+
   const [order] = await Order.create([{
     shippingInfo: buildShippingInfo(input.shippingInfo, input.userName, input.userEmail),
     orderItems: serverOrderItems,
@@ -207,14 +219,32 @@ const finalizeInSession = async (
     shippingPrice: input.validation.shippingCharges,
     totalPrice: input.validation.finalAmount,
     redeemCoins: input.validation.redeemCoins,
+    // GST Tax Accounting (extracted from inclusive price)
+    taxableAmount: input.validation.taxableAmount || 0,
+    gstAmount: input.validation.gstAmount || 0,
+    gstRate: input.validation.gstRate || 0,
+    cgstAmount: input.validation.cgstAmount || 0,
+    sgstAmount: input.validation.sgstAmount || 0,
+    igstAmount: input.validation.igstAmount || 0,
+    isIntraState: input.validation.isIntraState ?? true,
+    sellerState: input.validation.sellerState || "",
+    sellerGstin: input.validation.sellerGstin || "",
+    shippingGstAmount: input.validation.shippingGstAmount || 0,
+    taxPricingMode: input.validation.taxPricingMode || "inclusive",
+    isGstRegistered: input.validation.isGstRegistered ?? true,
+    isPartialCod: isPartial,
+    advancePayment: advance,
+    remainingBalance: remaining,
     paidAt: new Date(),
     coupon: input.validation.couponCode
       ? { code: input.validation.couponCode, discount: input.validation.couponDiscount }
       : undefined,
     paymentInfo: {
       id: String(payment._id),
-      status: "success",
-      method: input.payment.method || input.payment.provider,
+      status: isPartial ? "Partially Paid" : "success",
+      method: isPartial ? "Partial COD" : (input.payment.method || input.payment.provider),
+      advanceAmount: advance,
+      dueAmount: remaining,
     },
     orderStatus: "Ordered",
     referralCode: input.referralCode,

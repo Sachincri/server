@@ -12,6 +12,7 @@ const router = express.Router();
 router.get('/brand', getBrands);
 router.get('/getcategories', getCategories);
 router.get("/settings", settingsController.getPublicSettings);
+router.get("/slug/:slug", homeController.getHomePageBySlug);
 router.get("/", homeController.getActiveHomePage);
 router.use(protect);
 router.use(restrictTo("admin"));

@@ -487,6 +487,26 @@ export const getCartSummary = asyncHandler(async (req: AuthRequest, res: Respons
   // Ensure total doesn't go negative
   finalTotalAmount = Math.max(0, finalTotalAmount - couponDiscountAmount - coinsDiscountAmount);
 
+  // Calculate GST Tax Breakdown (Supports both INCLUSIVE and EXCLUSIVE mode)
+  const gstRate = settings?.gstRate ?? 18;
+  const shippingGstRate = settings?.shippingGstRate ?? 0;
+  const taxPricingMode = settings?.taxPricingMode || "inclusive";
+  const isGstRegistered = settings?.isGstRegistered !== false;
+
+  let estimatedTax = 0;
+  let gstIncludedAmount = 0;
+
+  if (isGstRegistered) {
+    if (taxPricingMode === "exclusive") {
+      const itemsTax = gstRate > 0 ? (finalTotalAmount * gstRate) / 100 : 0;
+      const shipTax = (shippingFees > 0 && shippingGstRate > 0) ? (shippingFees * shippingGstRate) / 100 : 0;
+      estimatedTax = Math.round((itemsTax + shipTax) * 100) / 100;
+      finalTotalAmount = Math.round((finalTotalAmount + estimatedTax) * 100) / 100;
+    } else {
+      gstIncludedAmount = gstRate > 0 ? Math.round((finalTotalAmount - finalTotalAmount / (1 + gstRate / 100)) * 100) / 100 : 0;
+    }
+  }
+
   return res.status(200).json(ApiResponse.success({
     products: cart.items,
     address: defaultAddress,
@@ -497,6 +517,10 @@ export const getCartSummary = asyncHandler(async (req: AuthRequest, res: Respons
       coinsDiscount: coinsDiscountAmount,
       shippingFees,
       totalAmount: finalTotalAmount,
+      taxPricingMode,
+      isGstRegistered,
+      taxAmount: estimatedTax,
+      gstIncluded: gstIncludedAmount,
       items: cart.items.length,
       couponCode: cart.couponCode || null,
       isCoinsRedeemed: cart.isCoinsRedeemed

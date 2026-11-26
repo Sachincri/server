@@ -77,6 +77,17 @@ const userSchema = new Schema<IUser>(
     passwordResetToken: String,
     passwordResetExpires: Date,
     pushToken: { type: String, trim: true },
+    isAnonymized: { type: Boolean, default: false, index: true },
+    anonymizedAt: { type: Date },
+    consentPreferences: {
+      analytics: { type: Boolean },
+      marketing: { type: Boolean },
+      emailMarketing: { type: Boolean },
+      whatsappMarketing: { type: Boolean },
+      privacyNoticeAccepted: { type: Boolean },
+      privacyPolicyVersion: { type: String },
+      updatedAt: { type: Date },
+    },
     recentlyViewed: [
       {
         type: mongoose.Schema.Types.ObjectId,

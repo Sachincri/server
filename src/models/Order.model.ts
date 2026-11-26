@@ -22,13 +22,19 @@ export interface IOrder extends Document {
         product: mongoose.Schema.Types.ObjectId;
         size?: string;
         color?: string;
+        hsnCode?: string;
         status: string; // Item-level status
     }[];
     user: mongoose.Schema.Types.ObjectId;
+    isPartialCod?: boolean;
+    advancePayment?: number;
+    remainingBalance?: number;
     paymentInfo: {
         id: string;
         status: string;
         method: string;
+        advanceAmount?: number;
+        dueAmount?: number;
     };
 
     paidAt: Date;
@@ -37,6 +43,19 @@ export interface IOrder extends Document {
     shippingPrice: number;
     totalPrice: number;
     redeemCoins: number;
+    // GST Tax Accounting (Inclusive - extracted from price)
+    taxableAmount: number;
+    gstAmount: number;
+    gstRate: number;
+    cgstAmount: number;
+    sgstAmount: number;
+    igstAmount: number;
+    isIntraState: boolean;
+    sellerState: string;
+    sellerGstin: string;
+    shippingGstAmount?: number;
+    taxPricingMode?: "inclusive" | "exclusive";
+    isGstRegistered?: boolean;
     orderStatus: string;
     deliveredAt: Date;
     createdAt: Date;
@@ -89,6 +108,7 @@ const orderSchema = new Schema<IOrder>(
                 },
                 size: { type: String },
                 color: { type: String },
+                hsnCode: { type: String, default: "" },
                 status: {
                     type: String,
                     default: "Ordered",
@@ -101,10 +121,24 @@ const orderSchema = new Schema<IOrder>(
             ref: "User",
             required: true,
         },
+        isPartialCod: {
+            type: Boolean,
+            default: false,
+        },
+        advancePayment: {
+            type: Number,
+            default: 0,
+        },
+        remainingBalance: {
+            type: Number,
+            default: 0,
+        },
         paymentInfo: {
             id: { type: String, required: true },
             status: { type: String, required: true },
             method: { type: String, required: true },
+            advanceAmount: { type: Number, default: 0 },
+            dueAmount: { type: Number, default: 0 },
         },
         paidAt: {
             type: Date,
@@ -128,6 +162,56 @@ const orderSchema = new Schema<IOrder>(
         redeemCoins: {
             type: Number,
             default: 0
+        },
+        // GST Tax Accounting (Inclusive - extracted from price, does NOT change customer total)
+        taxableAmount: {
+            type: Number,
+            default: 0,
+        },
+        gstAmount: {
+            type: Number,
+            default: 0,
+        },
+        gstRate: {
+            type: Number,
+            default: 0,
+        },
+        cgstAmount: {
+            type: Number,
+            default: 0,
+        },
+        sgstAmount: {
+            type: Number,
+            default: 0,
+        },
+        igstAmount: {
+            type: Number,
+            default: 0,
+        },
+        isIntraState: {
+            type: Boolean,
+            default: true,
+        },
+        sellerState: {
+            type: String,
+            default: "",
+        },
+        sellerGstin: {
+            type: String,
+            default: "",
+        },
+        shippingGstAmount: {
+            type: Number,
+            default: 0,
+        },
+        taxPricingMode: {
+            type: String,
+            enum: ["inclusive", "exclusive"],
+            default: "inclusive",
+        },
+        isGstRegistered: {
+            type: Boolean,
+            default: true,
         },
         orderStatus: {
             type: String,

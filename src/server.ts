@@ -9,6 +9,7 @@ import { runCoinExpiryJob } from './cron/coinExpiry';
 import { runRecommendationCronJobs } from './cron/recommendation.cron';
 import { runRAGCronJobs } from './cron/rag-sync.cron';
 import { runKeepAliveJob } from './cron/keepAlive';
+import { runCampaignSchedulerJob } from './cron/campaignScheduler.cron';
 import { initializeSocket } from './config/socket';
 import { ensureRedisConnected } from './config/redis';
 
@@ -32,6 +33,7 @@ connectDB().then(() => {
   runRecommendationCronJobs();
   runRAGCronJobs();
   runKeepAliveJob();
+  runCampaignSchedulerJob();
 });
 
 // Create HTTP server

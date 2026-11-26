@@ -27,6 +27,9 @@ router.delete('/review', productController.deleteReview);
 
 router.use(restrictTo('seller', 'admin'));
 
+router.post('/bulk-action', productController.bulkUpdateProducts);
+router.post('/bulk-import', productController.bulkImportProducts);
+
 router.post('/addnewproduct',
   // [
   //   body('name').trim().notEmpty().isLength({ max: 100 }),

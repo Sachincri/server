@@ -10,35 +10,80 @@ import { isOriginAllowed } from '../utils/cors';
 
 let io: SocketIOServer | null = null;
 
+const normalizeAuthToken = (value?: unknown): string | undefined => {
+    if (typeof value !== 'string') return undefined;
+    const trimmed = value.trim();
+    if (!trimmed) return undefined;
+    return trimmed.toLowerCase().startsWith('bearer ')
+        ? trimmed.slice('bearer '.length).trim()
+        : trimmed;
+};
+
 const getBearerToken = (value?: string | string[]): string | undefined => {
     const header = Array.isArray(value) ? value[0] : value;
-    if (!header?.startsWith('Bearer ')) return undefined;
-    return header.slice('Bearer '.length).trim();
+    if (!header || !header.toLowerCase().startsWith('bearer ')) return undefined;
+    return header.slice('bearer '.length).trim() || undefined;
 };
 
 const getCookieToken = (cookieHeader?: string): string | undefined => {
     if (!cookieHeader) return undefined;
-    const match = cookieHeader.match(/(?:^|;\s*)jwt=([^;]+)/);
-    return match ? decodeURIComponent(match[1]) : undefined;
+    const cookies = cookieHeader.split(';');
+    for (const cookie of cookies) {
+        const eqIdx = cookie.indexOf('=');
+        if (eqIdx === -1) continue;
+        const name = cookie.slice(0, eqIdx).trim();
+        if (name !== 'jwt' && name !== 'auth-token') continue;
+        const rawVal = cookie.slice(eqIdx + 1).trim();
+        if (!rawVal) continue;
+        try {
+            return decodeURIComponent(rawVal);
+        } catch {
+            return rawVal;
+        }
+    }
+    return undefined;
 };
 
-const authenticateSocket = async (socket: Socket, next: (err?: Error) => void) => {
+/**
+ * Extract JWT from Socket.IO handshake auth payload, Authorization header, or cookies.
+ */
+export const extractSocketToken = (socket: Pick<Socket, 'handshake'>): string | undefined => {
+    const authToken = normalizeAuthToken(socket.handshake.auth?.token);
+    const headerToken = getBearerToken(socket.handshake.headers?.authorization);
+    const cookieToken = getCookieToken(socket.handshake.headers?.cookie);
+    return authToken || headerToken || cookieToken;
+};
+
+/**
+ * Authenticate incoming Socket.IO handshake using JWT and active user verification.
+ */
+export const authenticateSocket = async (socket: Socket, next: (err?: Error) => void) => {
     try {
-        const authToken = typeof socket.handshake.auth?.token === 'string'
-            ? socket.handshake.auth.token
-            : undefined;
-        const headerToken = getBearerToken(socket.handshake.headers.authorization);
-        const cookieToken = getCookieToken(socket.handshake.headers.cookie);
-        const token = authToken || headerToken || cookieToken;
+        const token = extractSocketToken(socket);
 
         if (!token) {
+            logger.warn(
+                `[Socket] Rejected unauthenticated connection (origin=${socket.handshake.headers?.origin || 'unknown'})`
+            );
             return next(new Error('Unauthorized socket connection'));
         }
 
-        const decoded = jwt.verify(token, process.env.JWT_SECRET as string) as TokenPayload;
-        const user = await User.findById(decoded.id).select('+active role name');
+        const jwtSecret = process.env.JWT_SECRET;
+        if (!jwtSecret) {
+            logger.error('[Socket] JWT_SECRET is not configured');
+            return next(new Error('Unauthorized socket connection'));
+        }
 
-        if (!user || !user.active || user.changedPasswordAfter(decoded.iat!)) {
+        const decoded = jwt.verify(token, jwtSecret) as TokenPayload;
+        if (decoded.purpose && decoded.purpose !== 'socket' && decoded.purpose !== 'access') {
+            logger.warn(`[Socket] Rejected token with invalid purpose: ${decoded.purpose}`);
+            return next(new Error('Unauthorized socket connection'));
+        }
+
+        const user = await User.findById(decoded.id).select('+active +passwordChangedAt role name');
+
+        if (!user || !user.active || (decoded.iat && user.changedPasswordAfter(decoded.iat))) {
+            logger.warn(`[Socket] Rejected user ${decoded.id}: inactive, missing, or password changed`);
             return next(new Error('Unauthorized socket connection'));
         }
 
@@ -49,7 +94,8 @@ const authenticateSocket = async (socket: Socket, next: (err?: Error) => void) =
         };
 
         return next();
-    } catch (error) {
+    } catch (error: any) {
+        logger.warn(`[Socket] Token verification failed: ${error?.name || 'Error'} - ${error?.message || ''}`);
         return next(new Error('Unauthorized socket connection'));
     }
 };
@@ -83,9 +129,9 @@ export const initializeSocket = (httpServer: HTTPServer): SocketIOServer => {
         },
         transports: ['websocket', 'polling'],
         pingInterval: 25000,
-        pingTimeout: 20000,
+        pingTimeout: 30000,
         maxHttpBufferSize: 1e6,
-        connectTimeout: 10000,
+        connectTimeout: 20000,
         perMessageDeflate: false,
     });
 
@@ -97,7 +143,10 @@ export const initializeSocket = (httpServer: HTTPServer): SocketIOServer => {
     io.on('connection', (socket) => {
         const user = socket.data.user;
         socket.join(`user:${user.id}`);
-        logger.info(`Socket connected: ${socket.id} user:${user.id}`);
+        if (user.role === 'admin') {
+            socket.join('admin');
+        }
+        logger.info(`Socket connected: ${socket.id} user:${user.id} role:${user.role}`);
 
         socket.on('disconnect', (reason) => {
             logger.info(`Socket disconnected: ${socket.id}, reason: ${reason}`);

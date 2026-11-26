@@ -4,21 +4,51 @@ import { Category } from "../models/Category.model";
 import asyncHandler from "../middleware/asyncHandler";
 import ApiResponse from "../utils/response";
 
+const resolveFrontendUrl = (req: Request): string => {
+    const envCandidates = [
+        process.env.FRONTEND_URL,
+        process.env.NEXT_PUBLIC_SITE_URL,
+        process.env.NEXT_PUBLIC_APP_URL,
+        process.env.CLIENT_URL,
+    ];
+
+    for (const raw of envCandidates) {
+        const clean = raw?.trim().replace(/\/+$/, "");
+        if (clean && !/localhost|127\.0\.0\.1/i.test(clean)) {
+            return clean;
+        }
+    }
+
+    const originHeader = req.get("origin") || req.get("referer");
+    if (originHeader) {
+        try {
+            return new URL(originHeader).origin.replace(/\/+$/, "");
+        } catch {
+            // Fall through to defaults
+        }
+    }
+
+    return (
+        envCandidates.find((c) => Boolean(c?.trim()))?.trim().replace(/\/+$/, "") ||
+        "http://localhost:3000"
+    );
+};
+
 /**
  * Controller to provide data for dynamic sitemap generation.
  * This can be consumed by the frontend to build a sitemap.xml
  */
-export const getSitemapData = asyncHandler(async (_req: Request, res: Response) => {
+export const getSitemapData = asyncHandler(async (req: Request, res: Response) => {
     const [products, categories] = await Promise.all([
         Product.find({ isActive: true }).select("slug updatedAt images"),
         Category.find().select("name"),
     ]);
 
-    const baseUrl = (process.env.FRONTEND_URL || "http://localhost:3000").replace(/\/$/, "");
+    const baseUrl = resolveFrontendUrl(req);
 
     const data = {
         products: products.map((p: any) => ({
-            url: `${baseUrl}/product/${p.slug}`,
+            url: `${baseUrl}/product/${p.slug || p._id}`,
             lastmod: p.updatedAt,
             priority: 0.8,
             changefreq: 'daily',

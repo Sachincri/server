@@ -395,6 +395,15 @@ export const resolveDispute = asyncHandler(
       });
     }
 
+    if (action === 'approved_refund' && claim.order) {
+      try {
+        const { cancelCommissionForOrder } = await import('./share.controller');
+        await cancelCommissionForOrder(String((claim.order as any)._id || claim.order));
+      } catch (commissionErr) {
+        console.error('Error reverting affiliate commission on dispute refund:', commissionErr);
+      }
+    }
+
     // Send customer notification
     const notificationTitles: Record<string, string> = {
       approved_refund: `Refund Approved for Claim ${claim.claimNumber}`,

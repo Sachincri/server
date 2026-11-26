@@ -53,5 +53,6 @@ router.patch(
 // Protected routes
 router.post("/logout", protect, authController.logout);
 router.get("/me", protect, authController.getMe);
+router.get("/socket-token", protect, authController.getSocketToken);
 
 export default router;

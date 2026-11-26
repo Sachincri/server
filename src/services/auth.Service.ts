@@ -2,10 +2,12 @@ import jwt from "jsonwebtoken";
 import crypto from "crypto";
 import validator from "validator";
 import User, { IUser } from "../models/User.model";
+import ConsentLog from "../models/ConsentLog.model";
 import otpService from "./otpService";
 import emailService from "./email.Service";
 import ApiError from "../utils/apiError";
 import { RegisterDTO } from "../types";
+import { CURRENT_POLICY_VERSION } from "../utils/privacyHelpers";
 
 /* ---------------------------------- TYPES --------------------------------- */
 
@@ -32,6 +34,17 @@ class AuthService {
       { id: userId },
       process.env.JWT_REFRESH_SECRET as string,
       { expiresIn: process.env.JWT_REFRESH_EXPIRE } as any
+    );
+  }
+
+  /**
+   * Issue a short-lived, purpose-scoped JWT for cross-origin Socket.IO handshakes.
+   */
+  signSocketToken(userId: string): string {
+    return jwt.sign(
+      { id: userId, purpose: "socket" },
+      process.env.JWT_SECRET as string,
+      { expiresIn: process.env.SOCKET_TOKEN_EXPIRE || "5m" } as any
     );
   }
 
@@ -98,16 +111,77 @@ class AuthService {
     }
 
     // Now finally create the user in the database
+    const {
+      privacyNoticeAccepted = true,
+      marketingEmailConsent = false,
+      marketingWhatsappConsent = false,
+      ...coreRegistrationData
+    } = otpDoc.registrationData || {};
+
+    const marketingOptIn = Boolean(marketingEmailConsent || marketingWhatsappConsent);
+
     const user = await User.create({
-      ...otpDoc.registrationData,
+      ...coreRegistrationData,
       isEmailVerified: true,
+      consentPreferences: {
+        analytics: false,
+        marketing: marketingOptIn,
+        emailMarketing: Boolean(marketingEmailConsent),
+        whatsappMarketing: Boolean(marketingWhatsappConsent),
+        privacyNoticeAccepted: Boolean(privacyNoticeAccepted),
+        privacyPolicyVersion: CURRENT_POLICY_VERSION,
+        updatedAt: new Date(),
+      },
     });
 
     if (!user) throw ApiError.internal("Failed to create user account");
 
+    // Persist audit ConsentLogs for registration disclosures
+    try {
+      await ConsentLog.insertMany([
+        {
+          userId: user._id,
+          email: user.email,
+          purpose: "privacy_notice",
+          status: privacyNoticeAccepted ? "granted" : "withdrawn",
+          policyVersion: CURRENT_POLICY_VERSION,
+          source: "signup",
+          timestamp: new Date(),
+        },
+        {
+          userId: user._id,
+          email: user.email,
+          purpose: "marketing_email",
+          status: marketingEmailConsent ? "granted" : "withdrawn",
+          policyVersion: CURRENT_POLICY_VERSION,
+          source: "signup",
+          timestamp: new Date(),
+        },
+        {
+          userId: user._id,
+          email: user.email,
+          purpose: "marketing_whatsapp",
+          status: marketingWhatsappConsent ? "granted" : "withdrawn",
+          policyVersion: CURRENT_POLICY_VERSION,
+          source: "signup",
+          timestamp: new Date(),
+        },
+      ]);
+    } catch (consentErr) {
+      console.error("Failed to record signup ConsentLog:", consentErr);
+    }
+
     const tokens = await this.generateTokens(user);
 
     await emailService.sendWelcomeEmail(email, user.name);
+
+    // Auto-provision default store share link & wallet
+    try {
+      const { getOrCreateDefaultStoreShareLink } = await import("../controllers/share.controller");
+      await getOrCreateDefaultStoreShareLink(user._id);
+    } catch (shareErr) {
+      console.error("Failed to auto-provision default share link on registration:", shareErr);
+    }
 
     user.password = undefined as any;
     user.refreshToken = undefined;

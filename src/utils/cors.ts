@@ -1,10 +1,20 @@
 import logger from "./logger";
 
+const normalizeOrigin = (value: string): string => {
+  const trimmed = value.trim().replace(/\/+$/, '');
+  if (!trimmed || trimmed === '*') return trimmed;
+  try {
+    return new URL(trimmed).origin.toLowerCase();
+  } catch {
+    return trimmed.toLowerCase();
+  }
+};
+
 /**
  * Universal CORS Origin Validator
  * Validates request origins for both Express and Socket.IO.
  * Automatically allows:
- * - Any origin in process.env.ALLOWED_ORIGINS (case-insensitive, trailing slash insensitive)
+ * - Any origin in ALLOWED_ORIGINS, FRONTEND_URL, or NEXT_PUBLIC_SITE_URL
  * - epixweb.online and all its subdomains (e.g. shop.epixweb.online)
  * - vercel.app and all preview deployments
  * - Local development hostnames (localhost, 127.0.0.1, LAN IPs)
@@ -15,10 +25,14 @@ export const isOriginAllowed = (origin?: string): boolean => {
 
   const cleanOrigin = origin.replace(/\/+$/, '').toLowerCase();
 
-  // Check against explicit ALLOWED_ORIGINS env variable
-  const configured = (process.env.ALLOWED_ORIGINS || '')
-    .split(',')
-    .map((o) => o.trim().replace(/\/+$/, '').toLowerCase())
+  const rawConfigured = [
+    ...(process.env.ALLOWED_ORIGINS || '').split(','),
+    process.env.FRONTEND_URL || '',
+    process.env.NEXT_PUBLIC_SITE_URL || '',
+  ];
+
+  const configured = rawConfigured
+    .map(normalizeOrigin)
     .filter(Boolean);
 
   if (configured.includes('*') || configured.includes(cleanOrigin)) {

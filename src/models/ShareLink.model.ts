@@ -34,8 +34,6 @@ const shareLinkSchema = new Schema<IShareLink>(
         code: {
             type: String,
             required: true,
-            unique: true,
-            index: true,
         },
         type: {
             type: String,
@@ -88,6 +86,7 @@ const shareLinkSchema = new Schema<IShareLink>(
 // Generate a cryptographically secure short code
 shareLinkSchema.pre<IShareLink>('save', async function (next) {
     if (!this.isNew) return next();
+    if (this.code) return next(); // Do not overwrite if code is explicitly set
 
     // Generate a 8-char URL-safe code
     let code: string;

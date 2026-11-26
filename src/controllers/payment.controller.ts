@@ -4,6 +4,7 @@ import Razorpay from "razorpay";
 import Stripe from "stripe";
 import { Payment } from "../models/Payment.model";
 import Order from "../models/Order.model";
+import Settings from "../models/Settings.model";
 import asyncError from "../middleware/asyncHandler";
 import ApiError from "../utils/apiError";
 import ApiResponse from "../utils/response";
@@ -88,7 +89,36 @@ export const createRazorpayOrder = asyncError(
     }
 
     const { finalAmount } = validation;
-    const amountInPaise = Math.round(finalAmount * 100);
+    const isPartialCod = req.body?.isPartialCod === true || req.body?.isPartialCod === "true";
+
+    let amountToCharge = finalAmount;
+    let advanceAmount = finalAmount;
+    let remainingAmount = 0;
+
+    if (isPartialCod) {
+      const settings = await Settings.findOne().sort({ createdAt: -1 });
+      if (!settings?.partialCodEnabled) {
+        throw ApiError.badRequest("Partial COD is not enabled.");
+      }
+
+      if (settings.partialCodType === "percentage") {
+        advanceAmount = Math.round((finalAmount * (settings.partialCodAmount || 0)) / 100);
+      } else {
+        advanceAmount = Math.round(settings.partialCodAmount || 0);
+      }
+
+      if (advanceAmount >= finalAmount) {
+        advanceAmount = finalAmount;
+      }
+      if (advanceAmount <= 0) {
+        advanceAmount = Math.min(50, finalAmount);
+      }
+
+      remainingAmount = Math.max(0, finalAmount - advanceAmount);
+      amountToCharge = advanceAmount;
+    }
+
+    const amountInPaise = Math.round(amountToCharge * 100);
 
     const razorpay = getRazorpayInstance();
 
@@ -99,6 +129,7 @@ export const createRazorpayOrder = asyncError(
       notes: {
         userId: userId,
         userName: req.user?.name,
+        isPartialCod: isPartialCod ? "true" : "false",
       },
     };
 
@@ -108,7 +139,15 @@ export const createRazorpayOrder = asyncError(
       throw ApiError.internal("Razorpay order creation failed.");
     }
 
-    res.status(201).json(ApiResponse.created({ order }));
+    res.status(201).json(
+      ApiResponse.created({
+        order,
+        isPartialCod,
+        advanceAmount: isPartialCod ? advanceAmount : undefined,
+        remainingAmount: isPartialCod ? remainingAmount : undefined,
+        totalAmount: finalAmount,
+      })
+    );
   }
 );
 
@@ -123,6 +162,7 @@ export const paymentVerification = asyncError(
       razorpay_order_id,
       razorpay_signature,
       orderOptions,
+      isPartialCod: bodyIsPartialCod,
     } = req.body as PaymentVerificationBody;
 
     if (!razorpay_payment_id || !razorpay_order_id || !razorpay_signature) {
@@ -155,16 +195,44 @@ export const paymentVerification = asyncError(
     }
 
     const finalAmount = validation.finalAmount;
+    const isPartialCod = Boolean(bodyIsPartialCod || orderOptions?.isPartialCod);
+
+    let expectedAmount = finalAmount;
+    let advanceAmount = finalAmount;
+    let remainingBalance = 0;
+
+    if (isPartialCod) {
+      const settings = await Settings.findOne().sort({ createdAt: -1 });
+      if (!settings?.partialCodEnabled) {
+        throw ApiError.badRequest("Partial COD is not enabled.");
+      }
+
+      if (settings.partialCodType === "percentage") {
+        advanceAmount = Math.round((finalAmount * (settings.partialCodAmount || 0)) / 100);
+      } else {
+        advanceAmount = Math.round(settings.partialCodAmount || 0);
+      }
+
+      if (advanceAmount >= finalAmount) {
+        advanceAmount = finalAmount;
+      }
+      if (advanceAmount <= 0) {
+        advanceAmount = Math.min(50, finalAmount);
+      }
+
+      remainingBalance = Math.max(0, finalAmount - advanceAmount);
+      expectedAmount = advanceAmount;
+    }
 
     // Fetch payment details directly from Razorpay to cross-verify the amount
     const razorpay = getRazorpayInstance();
-    const paymentDetails = await razorpay.payments.fetch(razorpay_payment_id) as any;
+    const paymentDetails = (await razorpay.payments.fetch(razorpay_payment_id)) as any;
 
     if (paymentDetails.status !== "captured" && paymentDetails.status !== "authorized") {
       throw ApiError.badRequest(`Payment unsuccessful. Current status: ${paymentDetails.status}`);
     }
 
-    const expectedAmountPaise = Math.round(finalAmount * 100);
+    const expectedAmountPaise = Math.round(expectedAmount * 100);
     if (paymentDetails.amount !== expectedAmountPaise) {
       throw ApiError.badRequest("Payment amount mismatch. Please contact support.");
     }
@@ -175,7 +243,13 @@ export const paymentVerification = asyncError(
       userEmail: req.user?.email,
       validation,
       shippingInfo: orderOptions?.shippingInfo || {},
-      referralCode: orderOptions?.referralCode || req.cookies?.share_code || (req.headers['x-referral-code'] as string),
+      referralCode:
+        orderOptions?.referralCode ||
+        req.cookies?.share_code ||
+        (req.headers["x-referral-code"] as string),
+      isPartialCod,
+      advanceAmount: isPartialCod ? advanceAmount : undefined,
+      remainingBalance: isPartialCod ? remainingBalance : undefined,
       payment: {
         provider: "razorpay",
         razorpay_order_id,
@@ -183,7 +257,7 @@ export const paymentVerification = asyncError(
         razorpay_signature,
         amount: paymentDetails.amount / 100,
         currency: paymentDetails.currency,
-        method: paymentDetails.method,
+        method: isPartialCod ? "Partial COD" : paymentDetails.method,
         email: paymentDetails.email,
         contact: paymentDetails.contact,
       },
@@ -193,19 +267,27 @@ export const paymentVerification = asyncError(
       const userId = String(req.user?._id);
       const orderId = String(newOrder._id);
 
+      const notificationMsg = isPartialCod
+        ? `Your partial COD order #${orderId.slice(-6)} has been placed. Advance paid: ₹${advanceAmount}, Balance due on delivery: ₹${remainingBalance}.`
+        : `Your order #${orderId.slice(-6)} has been placed successfully. Total: ₹${finalAmount}`;
+
       await createNotification(
         userId,
-        'order_status',
-        'Order Confirmed! ✅',
-        `Your order #${orderId.slice(-6)} has been placed successfully. Total: ₹${finalAmount}`,
-        { orderId, status: 'Ordered' }
+        "order_status",
+        "Order Confirmed! ✅",
+        notificationMsg,
+        { orderId, status: "Ordered" }
       );
 
       // Notify Admins
+      const adminMsg = isPartialCod
+        ? `New Partial COD order #${orderId.slice(-6)} placed by ${req.user?.name || "User"}. Advance paid: ₹${advanceAmount}, COD due: ₹${remainingBalance}.`
+        : `New order #${orderId.slice(-6)} placed by ${req.user?.name || "User"} for ₹${finalAmount}.`;
+
       await notifyAdmins(
-        'system_alert',
-        'New Paid Order 💰',
-        `New order #${orderId.slice(-6)} placed by ${req.user?.name || 'User'} for ₹${finalAmount}.`,
+        "system_alert",
+        isPartialCod ? "New Partial COD Order 💰" : "New Paid Order 💰",
+        adminMsg,
         { orderId }
       );
 
@@ -213,15 +295,20 @@ export const paymentVerification = asyncError(
       emitToAdmin(SocketEvents.ORDER_CREATED, {
         orderId: newOrder._id,
         totalPrice: finalAmount,
-        orderStatus: 'Ordered',
+        advancePayment: isPartialCod ? advanceAmount : 0,
+        remainingBalance: isPartialCod ? remainingBalance : 0,
+        isPartialCod,
+        orderStatus: "Ordered",
         createdAt: new Date(),
       });
-      emitToAdmin(SocketEvents.DASHBOARD_UPDATE, { type: 'order_created' });
+      emitToAdmin(SocketEvents.DASHBOARD_UPDATE, { type: "order_created" });
     }
 
     const payload = { orderId: newOrder._id, paymentId: payment._id };
     if (idempotent) {
-      return res.status(200).json(ApiResponse.success(payload, "Order already placed for this payment."));
+      return res
+        .status(200)
+        .json(ApiResponse.success(payload, "Order already placed for this payment."));
     }
     return res.status(201).json(ApiResponse.created(payload, "Order placed successfully."));
   }
@@ -470,6 +557,14 @@ export const refundPayment = asyncError(
         order.orderStatus = "Returned";
         order.paymentInfo.status = "refunded";
         await order.save({ validateBeforeSave: false });
+
+        // Revert any affiliate/share commission & active contest entries on refunded order
+        try {
+          const { cancelCommissionForOrder } = await import("./share.controller");
+          await cancelCommissionForOrder(String(order._id));
+        } catch (commissionErr) {
+          console.error("Error reverting affiliate commission on refund:", commissionErr);
+        }
 
         // Notify User about Refund
         await createNotification(

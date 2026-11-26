@@ -3,10 +3,14 @@ import mongoose, { Schema, Document } from "mongoose";
 export interface ISettings extends Document {
     codMinimumAmount: number;
     codEnabled: boolean;
+    partialCodEnabled: boolean;
+    partialCodType: "fixed" | "percentage";
+    partialCodAmount: number;
+    partialCodMinOrderAmount: number;
     deliveryCharges: number;
     freeDeliveryThreshold: number;
     termsAndConditions: string;
-    coinEarnRate: number; // e.g., 0.1 for 10%
+    coinEarnRate: number; // e.g., 10 for 10% (1 = 1%)
     coinValue: number; // e.g., 1 for ₹1
     helpLineNumber: string;
     supportEmail: string;
@@ -22,7 +26,12 @@ export interface ISettings extends Document {
     googleAnalyticsEnabled: boolean;
     brevoApiKey?: string;
     updatedBy: mongoose.Schema.Types.ObjectId;
-    taxRate: number;
+
+    // Store Information
+    storeName: string;
+    storeUrl: string;
+    currency: string;
+    timezone: string;
 
     // AI Caller Settings & Policies
     cancellationPolicy: string;
@@ -44,8 +53,30 @@ export interface ISettings extends Document {
 
     // Tax & GST Settings
     taxEnabled: boolean;
+    taxRate: number;
     gstRate: number;
+    shippingGstRate: number;
+    taxPricingMode: "inclusive" | "exclusive";
     gatewayFeeRate: number;
+
+    // Company Legal & Tax Invoice Information
+    isGstRegistered: boolean;
+    companyLegalName: string;
+    companyAddress: string;
+    companyCity: string;
+    companyState: string;
+    companyStateCode: string;
+    companyPincode: string;
+    companyCountry: string;
+    gstin: string;
+    cin: string;
+    panNumber: string;
+    defaultHsnCode: string;
+    authorizedSignatoryName: string;
+    authorizedSignatoryTitle: string;
+    invoicePrefix: string;
+    isDigitalSignatureEnabled: boolean;
+    authorizedSignatureImage: string;
 
     // Shipping Integration Settings
     shippingProvider: "manual" | "shiprocket" | "delhivery";
@@ -62,6 +93,13 @@ export interface ISettings extends Document {
     defaultBoxBreadth: number;
     defaultBoxHeight: number;
     defaultBoxWeight: number;
+
+    // DPDP / Privacy Compliance Settings
+    showCookieBanner: boolean;
+    grievanceOfficerName: string;
+    grievanceOfficerEmail: string;
+    grievanceOfficerPhone: string;
+    dpdpPolicyVersion: string;
 
     // Share / Affiliate Settings
     shareEnabled: boolean;
@@ -84,6 +122,25 @@ const settingsSchema = new Schema<ISettings>(
             type: Boolean,
             default: true,
         },
+        partialCodEnabled: {
+            type: Boolean,
+            default: false,
+        },
+        partialCodType: {
+            type: String,
+            enum: ["fixed", "percentage"],
+            default: "fixed",
+        },
+        partialCodAmount: {
+            type: Number,
+            default: 500,
+            min: [0, "Advance amount cannot be negative"],
+        },
+        partialCodMinOrderAmount: {
+            type: Number,
+            default: 0,
+            min: [0, "Minimum order amount cannot be negative"],
+        },
         deliveryCharges: {
             type: Number,
             default: 40,
@@ -94,11 +151,31 @@ const settingsSchema = new Schema<ISettings>(
         },
         coinEarnRate: {
             type: Number,
-            default: 0.1, // 10%
+            default: 10, // 10% (1 = 1%)
         },
         coinValue: {
             type: Number,
             default: 1, // 1 Coin = 1 ₹
+        },
+        storeName: {
+            type: String,
+            default: "My E-commerce Store",
+            trim: true,
+        },
+        storeUrl: {
+            type: String,
+            default: "https://mystore.com",
+            trim: true,
+        },
+        currency: {
+            type: String,
+            default: "inr",
+            trim: true,
+        },
+        timezone: {
+            type: String,
+            default: "ist",
+            trim: true,
         },
         termsAndConditions: {
             type: String,
@@ -228,11 +305,105 @@ const settingsSchema = new Schema<ISettings>(
         },
         gstRate: {
             type: Number,
-            default: 18, // 18% GST
+            default: 18, // 18% Default GST slab
+        },
+        shippingGstRate: {
+            type: Number,
+            default: 18, // 18% GST on delivery
+        },
+        taxPricingMode: {
+            type: String,
+            enum: ["inclusive", "exclusive"],
+            default: "inclusive",
         },
         gatewayFeeRate: {
             type: Number,
             default: 2, // 2% Payment Gateway Fee
+        },
+        // Company Legal & Tax Invoice Information
+        isGstRegistered: {
+            type: Boolean,
+            default: true,
+        },
+        companyLegalName: {
+            type: String,
+            default: "Aura Store Retail Pvt. Ltd.",
+            trim: true,
+        },
+        companyAddress: {
+            type: String,
+            default: "Plot No. 42, Commercial Complex, Okhla Industrial Area, Phase-III",
+            trim: true,
+        },
+        companyCity: {
+            type: String,
+            default: "New Delhi",
+            trim: true,
+        },
+        companyState: {
+            type: String,
+            default: "Delhi",
+            trim: true,
+        },
+        companyStateCode: {
+            type: String,
+            default: "07",
+            trim: true,
+        },
+        companyPincode: {
+            type: String,
+            default: "110020",
+            trim: true,
+        },
+        companyCountry: {
+            type: String,
+            default: "India",
+            trim: true,
+        },
+        gstin: {
+            type: String,
+            default: "07AABCS1429B1ZW",
+            trim: true,
+        },
+        cin: {
+            type: String,
+            default: "U72900DL2024PTC123456",
+            trim: true,
+        },
+        panNumber: {
+            type: String,
+            default: "AABCS1429B",
+            trim: true,
+        },
+        defaultHsnCode: {
+            type: String,
+            default: "9506",
+            trim: true,
+        },
+        authorizedSignatoryName: {
+            type: String,
+            default: "Finance & Accounts Dept.",
+            trim: true,
+        },
+        authorizedSignatoryTitle: {
+            type: String,
+            default: "Authorized Signatory",
+            trim: true,
+        },
+        invoicePrefix: {
+            type: String,
+            default: "INV-",
+            maxlength: 10,
+            trim: true,
+        },
+        isDigitalSignatureEnabled: {
+            type: Boolean,
+            default: true,
+        },
+        authorizedSignatureImage: {
+            type: String,
+            default: "",
+            trim: true,
         },
         // Shipping Integration
         shippingProvider: {
@@ -284,6 +455,33 @@ const settingsSchema = new Schema<ISettings>(
             type: Number,
             default: 0.5, // 0.5 kg
         },
+
+        // DPDP / Privacy Compliance Settings
+        showCookieBanner: {
+            type: Boolean,
+            default: false,
+        },
+        grievanceOfficerName: {
+            type: String,
+            default: "Data Protection & Grievance Officer",
+            trim: true,
+        },
+        grievanceOfficerEmail: {
+            type: String,
+            default: "privacy@aurastore.in",
+            trim: true,
+        },
+        grievanceOfficerPhone: {
+            type: String,
+            default: "",
+            trim: true,
+        },
+        dpdpPolicyVersion: {
+            type: String,
+            default: "v1.0",
+            trim: true,
+        },
+
         // Share / Affiliate Settings
         shareEnabled: {
             type: Boolean,

@@ -23,7 +23,7 @@ export interface IProduct extends Document {
     sellingPrice: number;
     actualPrice?: number;
     discount: number;
-    category: Types.ObjectId;
+    category?: Types.ObjectId | null;
     subCategory?: Types.ObjectId;
     brand?: Types.ObjectId;
     weight?: number;
@@ -55,6 +55,7 @@ export interface IProduct extends Document {
         }[];
     }[];
     warranty: string;
+    hsnCode?: string;
     seo: {
         title?: string;
         description?: string;
@@ -79,9 +80,9 @@ export interface ProductData {
     sellingPrice: number;
     actualPrice: number;
     discount: number;
-    category: string;
-    subCategory?: string;
-    brand?: string;
+    category?: string | null;
+    subCategory?: string | null;
+    brand?: string | null;
     weight?: number;
     stock: number;
     images: ImageLink[];
@@ -102,6 +103,7 @@ export interface ProductData {
         }[];
     }[];
     warranty: string;
+    hsnCode?: string;
     seo: {
         title?: string;
         description?: string;

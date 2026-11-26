@@ -8,8 +8,10 @@ export interface IProductItem {
 }
 
 export interface IBanner {
-  image: ImageLink;
+  image?: ImageLink;
+  video?: ImageLink;
   title?: string;
+  ctaText?: string;
   redirectLink?: string;
 }
 
@@ -69,7 +71,12 @@ export interface ISection {
 
 export interface ISEO {
   title: string;
+  description?: string;
   metaDescription?: string;
   slug: string;
-  ogImage?: ImageLink;
+  ogImage?: ImageLink | string;
+  ogTitle?: string;
+  ogDescription?: string;
+  noIndex?: boolean;
+  canonicalUrl?: string;
 }
