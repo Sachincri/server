@@ -27,6 +27,7 @@ router.route('/assign')
 
 router.route('/:id')
     .put(updateCoupon)
+    .patch(updateCoupon)
     .delete(deleteCoupon);
 
 export default router;
